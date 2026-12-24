@@ -65,16 +65,16 @@ type ExternalBuildStatusFile struct {
 	UpdatedAtUnixMs int64  `json:"updatedAtUnixMs"`
 }
 
-// ResolveDefaultOutputDirectory computes `<appDir>/.stebe-out` (or `<parent>/.stebe-out` when `<appDir>` is an `.xcodeproj`).
+// ResolveDefaultOutputDirectory computes `<appDir>/.stebe-out` (or `<parent>/.stebe-out` when `<appDir>` is an `.xcodeproj` / `project.xcproj`).
 func ResolveDefaultOutputDirectory(absAppDir, explicitOutDir string) (string, error) {
 	if explicitOutDir != "" {
 		return filepath.Abs(explicitOutDir)
 	}
-	base := absAppDir
-	if strings.HasSuffix(absAppDir, ".xcodeproj") {
-		base = filepath.Dir(absAppDir)
+	_, isProj, projParent, err := analyzer.InspectTargetInputPath(absAppDir)
+	if err == nil && isProj {
+		return filepath.Abs(filepath.Join(projParent, ".stebe-out"))
 	}
-	return filepath.Abs(filepath.Join(base, ".stebe-out"))
+	return filepath.Abs(filepath.Join(absAppDir, ".stebe-out"))
 }
 
 func writeExternalBuildStatus(absOutDir string, st ExternalBuildStatusFile) {
@@ -87,12 +87,13 @@ func writeExternalBuildStatus(absOutDir string, st ExternalBuildStatusFile) {
 // BuildApplicationArtifacts compiles an untouched SwiftUI application + scenarios into an isolated
 // staging directory and atomically swaps the published output bundle on success.
 func BuildApplicationArtifacts(opts BuildApplicationOptions) (res *BuildApplicationResult, retErr error) {
-	absAppDir, err := filepath.Abs(opts.AppDirectory)
+	absAppDir, isProjTarget, _, err := analyzer.InspectTargetInputPath(opts.AppDirectory)
 	if err != nil {
 		return nil, fmt.Errorf("resolve app directory: %w", err)
 	}
-	if info, statErr := os.Stat(absAppDir); statErr != nil || !info.IsDir() {
-		return nil, fmt.Errorf("app directory %q does not exist", absAppDir)
+	info, statErr := os.Stat(absAppDir)
+	if statErr != nil || (!info.IsDir() && !isProjTarget) {
+		return nil, fmt.Errorf("app target %q does not exist", absAppDir)
 	}
 
 	absOutDir, err := ResolveDefaultOutputDirectory(absAppDir, opts.OutputDirectory)
@@ -277,7 +278,7 @@ func BuildApplicationArtifacts(opts BuildApplicationOptions) (res *BuildApplicat
 // LoadOrCompileGraphAndAst loads compiled artifacts from `<outDir>` if present and up-to-date,
 // otherwise runs SwiftSyntax AST analysis (and merges any existing `derived_runtime_manifest.json`).
 func LoadOrCompileGraphAndAst(appDir, explicitOutDir string) (*stebev1.ApplicationScreenGraph, *analyzer.AstAnalysisReport, error) {
-	absAppDir, err := filepath.Abs(appDir)
+	absAppDir, _, _, err := analyzer.InspectTargetInputPath(appDir)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -13,7 +13,7 @@ Stebe gives you and the person you work with a truthful, always-in-sync visual o
 
 ## Commands
 
-Run `stebe` from your shell against an `.xcodeproj` or a directory of SwiftUI files:
+Run `stebe` from your shell against an `.xcodeproj` (classic `project.pbxproj` or Xcode 27 `project.xcproj`), an inner `project.xcproj` file, or a directory of SwiftUI files:
 
 - `stebe build <App.xcodeproj>` compiles the bundle, renders all variants headlessly in a few seconds (~200 MB RAM, no Simulator), and writes `.stebe-out/renders/all_screens_contact_sheet.png`.
 - `stebe xcode-phase [<App.xcodeproj>]` checks the Swift source hash in under 50 ms and rebuilds only when Swift files changed; add it as a post-build Run Script phase in Xcode so the bundle never drifts out of sync with the app.

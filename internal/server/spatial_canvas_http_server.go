@@ -52,7 +52,7 @@ type SpatialCanvasHTTPServer struct {
 
 // NewSpatialCanvasHTTPServer initializes the server, runs an initial build if needed, and starts live watching.
 func NewSpatialCanvasHTTPServer(cfg SpatialCanvasServerConfig) (*SpatialCanvasHTTPServer, error) {
-	absAppDir, err := filepath.Abs(cfg.AppDirectory)
+	absAppDir, _, _, err := analyzer.InspectTargetInputPath(cfg.AppDirectory)
 	if err != nil {
 		return nil, fmt.Errorf("resolve app directory: %w", err)
 	}

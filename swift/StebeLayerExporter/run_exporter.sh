@@ -200,6 +200,8 @@ c_and_plist = [
 ]
 if target_cfg.get("configPath"):
     c_and_plist.append(target_cfg["configPath"])
+if target_cfg.get("xcodeProjectFilePath"):
+    c_and_plist.append(target_cfg["xcodeProjectFilePath"])
 
 res_sig = "|".join(f"{r['bundleRelativePath']}=>{r['sourcePath']}" for r in target_cfg.get("bundleResources", []))
 all_mod_sig = "|".join(f"{m['name']}:{m['hash']}" for m in modules_plan)

@@ -2,7 +2,7 @@
 
 **Always-in-sync App Tree and simulator-free visual compiler for SwiftUI.**
 
-Point `stebe` at an iOS SwiftUI `.xcodeproj`. Without booting an iOS Simulator or wrapping your views in custom components, it mounts your real SwiftUI screens headlessly on macOS, explores concrete navigation and state transitions, and outputs a live-reloading spatial App Tree, Retina PNG contact sheets, vector HTML fragments, and component blast-radius maps.
+Point `stebe` at an iOS SwiftUI `.xcodeproj` (both classic `project.pbxproj` and Xcode 27 `project.xcproj` formats work out of the box). Without booting an iOS Simulator or wrapping your views in custom components, it mounts your real SwiftUI screens headlessly on macOS, explores concrete navigation and state transitions, and outputs a live-reloading spatial App Tree, Retina PNG contact sheets, vector HTML fragments, and component blast-radius maps.
 
 macOS on Apple Silicon · Xcode (iPhoneOS SDK) · MIT licence
 

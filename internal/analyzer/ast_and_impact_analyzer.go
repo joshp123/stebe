@@ -23,6 +23,7 @@ import (
 // StebeTargetConfig describes an optional `<appDir>/stebe_target.json` multi-module target.
 type StebeTargetConfig struct {
 	XcodeProject          string              `json:"xcodeProject"`
+	XcodeProjectFilePath  string              `json:"xcodeProjectFilePath"`
 	BaseSourceDirectory   string              `json:"baseSourceDirectory"`
 	HostSwiftVersion      string              `json:"hostSwiftVersion"`
 	HostPackageName       string              `json:"hostPackageName"`
@@ -259,12 +260,34 @@ func LoadTargetConfig(absAppDir string) (*StebeTargetConfig, error) {
 	return &cfg, nil
 }
 
+// InspectTargetInputPath classifies an application directory or Xcode project path
+// (supporting `.xcodeproj`, `.xcodeproj/project.xcproj`, `.xcodeproj/project.pbxproj`, and standalone `.xcproj`).
+func InspectTargetInputPath(rawPath string) (absTarget string, isProjectTarget bool, projectParentDir string, err error) {
+	abs, err := filepath.Abs(rawPath)
+	if err != nil {
+		return "", false, "", err
+	}
+	base := filepath.Base(abs)
+	parent := filepath.Dir(abs)
+	if (base == "project.xcproj" || base == "project.pbxproj") && strings.HasSuffix(parent, ".xcodeproj") {
+		return abs, true, filepath.Dir(parent), nil
+	}
+	if strings.HasSuffix(abs, ".xcodeproj") || strings.HasSuffix(abs, ".xcproj") || base == "project.pbxproj" {
+		return abs, true, parent, nil
+	}
+	return abs, false, abs, nil
+}
+
 // ResolveApplicationSwiftDirectories returns the base source directory, exclusion substrings,
-// and ordered Swift source directories belonging to the application (resolving `.xcodeproj` targets automatically).
+// and ordered Swift source directories belonging to the application (resolving `.xcodeproj` and `project.xcproj` targets automatically).
 func ResolveApplicationSwiftDirectories(absAppDir string) (baseDir string, excludes []string, dirs []string, err error) {
+	normTarget, isProjTarget, projParentDir, nErr := InspectTargetInputPath(absAppDir)
+	if nErr == nil {
+		absAppDir = normTarget
+	}
 	baseDir = absAppDir
-	if strings.HasSuffix(absAppDir, ".xcodeproj") {
-		baseDir = filepath.Dir(absAppDir)
+	if isProjTarget {
+		baseDir = projParentDir
 	}
 	seen := map[string]bool{}
 	addDir := func(d string) {
@@ -287,10 +310,19 @@ func ResolveApplicationSwiftDirectories(absAppDir string) (baseDir string, exclu
 		}
 	}
 
-	// Prefer `resolve_xcode_target.py` whenever available so `.xcodeproj` targets and `stebe_target.json` resolve identically.
-	resolverScript := ResolveRepoScriptPath(absAppDir, filepath.Join("swift", "StebeLayerExporter", "resolve_xcode_target.py"))
+	// Prefer `resolve_xcode_target.py` whenever available so `.xcodeproj` / `project.xcproj` targets and `stebe_target.json` resolve identically.
+	resolverScript := ResolveRepoScriptPath(baseDir, filepath.Join("swift", "StebeLayerExporter", "resolve_xcode_target.py"))
 	if resolverScript != "" {
-		if out, rErr := exec.Command("python3", resolverScript, absAppDir).Output(); rErr == nil {
+		cmd := exec.Command("python3", resolverScript, absAppDir)
+		out, rErr := cmd.Output()
+		if rErr != nil {
+			if isProjTarget {
+				if ee, ok := rErr.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+					return "", nil, nil, fmt.Errorf("resolve Xcode target %s: %s", absAppDir, strings.TrimSpace(string(ee.Stderr)))
+				}
+				return "", nil, nil, fmt.Errorf("resolve Xcode target %s: %w", absAppDir, rErr)
+			}
+		} else {
 			var resolved StebeTargetConfig
 			if json.Unmarshal(out, &resolved) == nil {
 				if resolved.BaseSourceDirectory != "" {
@@ -310,7 +342,7 @@ func ResolveApplicationSwiftDirectories(absAppDir string) (baseDir string, exclu
 				for _, ad := range resolved.AstSourceDirectories {
 					addDir(ad)
 				}
-				if !strings.HasSuffix(absAppDir, ".xcodeproj") {
+				if !isProjTarget {
 					addDir(absAppDir)
 				}
 				return baseDir, excludes, dirs, nil
@@ -318,7 +350,7 @@ func ResolveApplicationSwiftDirectories(absAppDir string) (baseDir string, exclu
 		}
 	}
 
-	cfg, err := LoadTargetConfig(absAppDir)
+	cfg, err := LoadTargetConfig(baseDir)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -338,17 +370,31 @@ func ResolveApplicationSwiftDirectories(absAppDir string) (baseDir string, exclu
 			addDir(hd)
 		}
 	}
-	addDir(absAppDir)
+	if !isProjTarget {
+		addDir(absAppDir)
+	}
 	return baseDir, excludes, dirs, nil
 }
 
-// ComputeSourceTreeHash hashes all `.swift` and `stebe_target.json` files across the application directories.
+// ComputeSourceTreeHash hashes all `.swift`, `stebe_target.json`, and Xcode project files across the application directories.
 func ComputeSourceTreeHash(absAppDir string) (string, error) {
-	_, excludes, dirs, err := ResolveApplicationSwiftDirectories(absAppDir)
+	normTarget, isProjTarget, projParentDir, nErr := InspectTargetInputPath(absAppDir)
+	if nErr == nil {
+		absAppDir = normTarget
+	}
+	baseDir, excludes, dirs, err := ResolveApplicationSwiftDirectories(absAppDir)
 	if err != nil {
 		return "", err
 	}
-	var files []string
+	fileSet := map[string]bool{}
+	addFile := func(p string) {
+		if p == "" {
+			return
+		}
+		if info, sErr := os.Stat(p); sErr == nil && !info.IsDir() {
+			fileSet[p] = true
+		}
+	}
 	for _, dir := range dirs {
 		walkErr := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, wErr error) error {
 			if wErr != nil {
@@ -360,7 +406,9 @@ func ComputeSourceTreeHash(absAppDir string) (string, error) {
 				}
 				return nil
 			}
-			if filepath.Ext(path) != ".swift" && entry.Name() != "stebe_target.json" {
+			ext := filepath.Ext(path)
+			name := entry.Name()
+			if ext != ".swift" && name != "stebe_target.json" && name != "project.pbxproj" && name != "project.xcproj" && ext != ".xcproj" {
 				return nil
 			}
 			for _, ex := range excludes {
@@ -368,12 +416,39 @@ func ComputeSourceTreeHash(absAppDir string) (string, error) {
 					return nil
 				}
 			}
-			files = append(files, path)
+			fileSet[path] = true
 			return nil
 		})
 		if walkErr != nil {
 			return "", walkErr
 		}
+	}
+	if isProjTarget {
+		addFile(absAppDir)
+		addFile(filepath.Join(absAppDir, "project.xcproj"))
+		addFile(filepath.Join(absAppDir, "project.pbxproj"))
+		if entries, rErr := os.ReadDir(projParentDir); rErr == nil {
+			for _, e := range entries {
+				if !e.IsDir() && (filepath.Ext(e.Name()) == ".swift" || e.Name() == "stebe_target.json") {
+					addFile(filepath.Join(projParentDir, e.Name()))
+				}
+			}
+		}
+	} else if baseDir != "" {
+		if matches, gErr := filepath.Glob(filepath.Join(baseDir, "*.xcodeproj", "project.*proj")); gErr == nil {
+			for _, m := range matches {
+				addFile(m)
+			}
+		}
+		if matches, gErr := filepath.Glob(filepath.Join(baseDir, "*.xcproj")); gErr == nil {
+			for _, m := range matches {
+				addFile(m)
+			}
+		}
+	}
+	files := make([]string, 0, len(fileSet))
+	for f := range fileSet {
+		files = append(files, f)
 	}
 	sort.Strings(files)
 	h := sha256.New()

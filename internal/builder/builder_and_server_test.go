@@ -213,3 +213,292 @@ func TestZeroWrapperStaticBuildImpactHonestyAndDecoupledProtobufServer(t *testin
 		t.Fatalf("expected >= 3 screen sites in served Protobuf bundle, got %d", len(servedGraph.ScreenSites))
 	}
 }
+
+func TestXcode27ProjectXcprojAndClassicPbxprojCompatibility(t *testing.T) {
+	root := t.TempDir()
+	pkgDir := filepath.Join(root, "SharedKit")
+	appWorkspace := filepath.Join(root, "app")
+	xcodeprojDir := filepath.Join(appWorkspace, "FieldNotes.xcodeproj")
+	appFolder := filepath.Join(appWorkspace, "FieldNotes")
+	excludedDir := filepath.Join(appFolder, "DesktopOnly")
+	extraDir := filepath.Join(appWorkspace, "Sources", "Extra")
+
+	for _, d := range []string{
+		filepath.Join(pkgDir, "Sources", "SharedUI"),
+		xcodeprojDir,
+		appFolder,
+		excludedDir,
+		extraDir,
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	mustWrite := func(path, content string) {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+
+	mustWrite(filepath.Join(pkgDir, "Package.swift"), `// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "SharedKit",
+    platforms: [.iOS(.v18)],
+    products: [
+        .library(name: "SharedUI", targets: ["SharedUI"]),
+    ],
+    targets: [
+        .target(name: "SharedUI"),
+    ]
+)
+`)
+
+	mustWrite(filepath.Join(pkgDir, "Sources", "SharedUI", "TagBadge.swift"), `import SwiftUI
+
+public struct TagBadge: View {
+    public let text: String
+    public init(text: String) { self.text = text }
+    public var body: some View {
+        Text(text).padding(6)
+    }
+}
+`)
+
+	mustWrite(filepath.Join(appFolder, "FieldNotesApp.swift"), `import SwiftUI
+import SharedUI
+
+@main
+struct FieldNotesApp: App {
+    var body: some Scene {
+        WindowGroup {
+            NotesRootScreen()
+        }
+    }
+}
+
+struct NotesRootScreen: View {
+    var body: some View {
+        TabView {
+            Tab("Notes", systemImage: "note.text") {
+                NotesTabScreen()
+            }
+            Tab("Archive", systemImage: "archivebox") {
+                ArchiveTabScreen()
+            }
+        }
+    }
+}
+
+struct NotesTabScreen: View {
+    @State private var showComposer = false
+    var body: some View {
+        NavigationStack {
+            VStack {
+                TagBadge(text: "Xcode 27")
+                ExtraBannerView()
+                Button("New Note") { showComposer = true }
+            }
+            .navigationTitle("Field Notes")
+            .sheet(isPresented: $showComposer) {
+                NoteComposerSheet()
+            }
+        }
+    }
+}
+
+struct ArchiveTabScreen: View {
+    var body: some View {
+        NavigationStack {
+            VStack {
+                TagBadge(text: "Archived")
+                Text("Past field notes")
+            }
+            .navigationTitle("Archive")
+        }
+    }
+}
+
+struct NoteComposerSheet: View {
+    var body: some View {
+        NavigationStack {
+            VStack {
+                TagBadge(text: "Draft")
+                Text("Write observation")
+            }
+            .navigationTitle("New Note")
+        }
+    }
+}
+`)
+
+	// Excluded desktop file inside synchronized folder; must be filtered out via membership-exceptions.
+	mustWrite(filepath.Join(excludedDir, "ExcludedDesktopScreen.swift"), `import SwiftUI
+
+struct ExcludedDesktopScreen: View {
+    var body: some View {
+        Text("Should never enter iOS target")
+    }
+}
+`)
+
+	mustWrite(filepath.Join(extraDir, "ExtraBannerView.swift"), `import SwiftUI
+
+struct ExtraBannerView: View {
+    var body: some View {
+        Text("Synced from nested group")
+    }
+}
+`)
+
+	xcprojContent := `{
+  // Xcode 27 project.xcproj format with comments and trailing commas
+  /* Multi-line comment */
+  "default-configuration": "Release",
+  "configurations": [
+    "Debug",
+    "Release",
+  ],
+  "localizations": {
+    "development": "en",
+    "supported": [
+      "Base",
+    ],
+  },
+  "packages": [
+    {
+      "kind": "local",
+      "path": "../SharedKit",
+    },
+  ],
+  "files": [
+    {
+      "kind": "folder",
+      "path": "FieldNotes",
+      "target-membership": [
+        "FieldNotes",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "FieldNotes",
+          "exclusions": [
+            "DesktopOnly/ExcludedDesktopScreen.swift",
+          ],
+        },
+      ],
+    },
+    {
+      "kind": "group",
+      "path": "Sources/Extra",
+      "children": [
+        { "path": "ExtraBannerView.swift", "id": "000000000000000300000001", "target-membership": [ "FieldNotes/compile-sources" ] },
+      ],
+    },
+    {
+      "kind": "group",
+      "name": "Products",
+      "children": [
+        { "path": "<PRODUCTS>/FieldNotes.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
+      ],
+    },
+  ],
+  "targets": [
+    {
+      "name": "FieldNotes",
+      "id": "000000000000000100000000",
+      "product": "Products/FieldNotes.app",
+      "product-type": "application",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "SharedKit",
+          "product-name": "SharedUI",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "PRODUCT_BUNDLE_IDENTIFIER": "devplaceholder.$(PROJECT_UNIQUE_VALUE:identifier).$(PRODUCT_NAME:rfc1034identifier)",
+        "PRODUCT_BUNDLE_IDENTIFIER[config=Debug]": "dev.stebe.fieldnotes.debug",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
+        "SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor",
+        "SWIFT_VERSION": "5.0",
+      },
+    },
+  ],
+  "build-settings": {
+    "PROJECT_UNIQUE_VALUE": "12345",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
+  },
+  "last-upgrade": "27.0",
+  "last-swift-update": "27.0",
+}
+`
+	xcprojPath := filepath.Join(xcodeprojDir, "project.xcproj")
+	mustWrite(xcprojPath, xcprojContent)
+
+	expectedDefaultOut := filepath.Join(appWorkspace, ".stebe-out")
+
+	for _, targetArg := range []string{xcodeprojDir, xcprojPath, appWorkspace} {
+		gotOut, err := builder.ResolveDefaultOutputDirectory(targetArg, "")
+		if err != nil {
+			t.Fatalf("ResolveDefaultOutputDirectory(%s): %v", targetArg, err)
+		}
+		if gotOut != expectedDefaultOut {
+			t.Fatalf("ResolveDefaultOutputDirectory(%s) = %s, want %s", targetArg, gotOut, expectedDefaultOut)
+		}
+
+		outDir := filepath.Join(t.TempDir(), "out")
+		res, err := builder.BuildApplicationArtifacts(builder.BuildApplicationOptions{
+			AppDirectory:    targetArg,
+			OutputDirectory: outDir,
+			SkipRender:      true,
+		})
+		if err != nil {
+			t.Fatalf("BuildApplicationArtifacts(%s) failed: %v", targetArg, err)
+		}
+
+		seenTypes := map[string]bool{}
+		for _, v := range res.AstReport.Views {
+			seenTypes[v.TypeName] = true
+		}
+		for _, want := range []string{"NotesRootScreen", "NoteComposerSheet", "ExtraBannerView", "TagBadge"} {
+			if !seenTypes[want] {
+				t.Fatalf("target %s: expected view %s in AST report, got %v", targetArg, want, seenTypes)
+			}
+		}
+		if seenTypes["ExcludedDesktopScreen"] {
+			t.Fatalf("target %s: ExcludedDesktopScreen should have been filtered by membership-exceptions", targetArg)
+		}
+
+		impact := analyzer.ComputeSymbolBlastRadius(res.Graph, res.AstReport, "TagBadge")
+		if len(impact.AffectedScreenSites) < 2 {
+			t.Fatalf("target %s: expected TagBadge from local Swift package to impact >= 2 screens, got %d", targetArg, len(impact.AffectedScreenSites))
+		}
+	}
+
+	// Verify classic project.pbxproj backwards compatibility on bundled examples/Trailbook/Trailbook.xcodeproj.
+	trailbookProj, err := filepath.Abs(filepath.Join("..", "..", "examples", "Trailbook", "Trailbook.xcodeproj"))
+	if err != nil {
+		t.Fatalf("resolve Trailbook.xcodeproj: %v", err)
+	}
+	for _, legacyArg := range []string{trailbookProj, filepath.Join(trailbookProj, "project.pbxproj")} {
+		res, err := builder.BuildApplicationArtifacts(builder.BuildApplicationOptions{
+			AppDirectory:    legacyArg,
+			OutputDirectory: filepath.Join(t.TempDir(), "trailbook-out"),
+			SkipRender:      true,
+		})
+		if err != nil {
+			t.Fatalf("classic pbxproj build (%s) failed: %v", legacyArg, err)
+		}
+		if len(res.Graph.ScreenSites) < 3 {
+			t.Fatalf("classic pbxproj (%s): expected >= 3 screens, got %d", legacyArg, len(res.Graph.ScreenSites))
+		}
+	}
+}
