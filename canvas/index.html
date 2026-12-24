@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Stebe · App Tree</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/styles/spatial_canvas_studio.css" />
+</head>
+<body class="studio-desk-light" data-active-tab="map">
+  <header class="studio-topbar" role="banner">
+    <div class="topbar-left">
+      <div class="topbar-brand">
+        <span class="toolbar-app-name" id="toolbarAppName">Loading…</span>
+        <span class="sync-status-pill" id="syncStatusPill" title="Live Swift compiler sync status">
+          <span class="sync-status-dot" id="syncStatusDot"></span>
+          <span class="sync-status-text" id="syncStatusText">In sync</span>
+        </span>
+      </div>
+
+      <span class="topbar-sep" aria-hidden="true"></span>
+
+      <nav class="topbar-tabs" role="tablist" aria-label="Workspace views">
+        <button class="segmented-tab is-active" role="tab" aria-selected="true" data-tab="map" type="button">App Tree</button>
+        <button class="segmented-tab" role="tab" aria-selected="false" data-tab="components" type="button">
+          Shared Components
+          <span class="tab-count-badge" id="sharedComponentsCount">0</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="topbar-right">
+      <div class="pill-switcher" id="deviceSwitcher" role="group" aria-label="Device profile">
+        <button class="pill-option is-active" data-device="iphone-17-pro" type="button">17 Pro</button>
+        <button class="pill-option" data-device="iphone-12-mini" type="button">12 mini</button>
+      </div>
+
+      <div class="pill-switcher" id="appearanceSwitcher" role="group" aria-label="Appearance">
+        <button class="pill-option is-active" data-appearance="light" type="button">Light</button>
+        <button class="pill-option" data-appearance="dark" type="button">Dark</button>
+      </div>
+
+      <div class="pill-switcher" id="dynamicTypeSwitcher" role="group" aria-label="Dynamic Type size">
+        <button class="pill-option is-active" data-dyntype="default" type="button" title="Default Dynamic Type (100%)">100%</button>
+        <button class="pill-option" data-dyntype="accessibility_large" type="button" title="Accessibility Large Dynamic Type (AX1)">AX1</button>
+      </div>
+
+      <div class="scenario-popover-anchor" id="scenarioSwitcherAnchor">
+        <button class="toolbar-action-pill" id="scenarioTriggerButton" type="button" aria-haspopup="listbox" aria-expanded="false">
+          <span class="scenario-dot"></span>
+          <span id="scenarioTriggerLabel">Scenario</span>
+          <svg class="chevron-icon" width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <div class="scenario-popover-menu" id="scenarioPopoverMenu" role="listbox" hidden></div>
+      </div>
+
+      <span class="topbar-sep topbar-desktop-only" aria-hidden="true"></span>
+
+      <div class="topbar-tools">
+        <button class="toolbar-icon-pill is-active topbar-desktop-only" id="interactiveToggleButton" type="button" title="Toggle interactive click-through hotspots (I)">
+          <span>Interactive</span>
+        </button>
+        <button class="toolbar-icon-pill" id="fitAllButton" type="button" title="Fit visible graph to screen (F)">
+          <span>Fit</span>
+        </button>
+        <button class="toolbar-icon-pill icon-only topbar-desktop-only" id="deskThemeToggle" type="button" title="Toggle drafting desk Light / Dark">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="3.1" stroke="currentColor" stroke-width="1.4"/>
+            <path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.58 3.58l1.06 1.06M11.36 11.36l1.06 1.06M12.42 3.58l-1.06 1.06M4.64 11.36l-1.06 1.06" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="floating-flow-dock" id="flowFocusBar" aria-label="User flows"></nav>
+
+  <div class="illumination-banner" id="illuminationBanner" hidden>
+    <span id="illuminationBannerText"></span>
+    <button class="illumination-action-button" id="illuminationBackButton" type="button" hidden>← Back</button>
+    <button class="illumination-clear-button" id="illuminationClearButton" type="button" aria-label="Clear">×</button>
+  </div>
+
+  <main class="studio-workspace">
+    <section class="canvas-viewport-stage" id="canvasViewportStage" aria-label="Application flow tree">
+      <div class="canvas-world-layer" id="canvasWorldLayer">
+        <div class="swimlanes-layer" id="swimlanesLayer"></div>
+        <svg class="multigraph-edges-layer" id="multigraphEdgesLayer" aria-hidden="true"></svg>
+        <div class="screens-layer" id="screensLayer"></div>
+        <div class="edge-labels-layer" id="edgeLabelsLayer"></div>
+      </div>
+
+      <div class="canvas-bottom-hud">
+        <span class="zoom-readout-pill" id="zoomReadoutPill">100%</span>
+        <span class="hint-readout-pill" id="canvasSummaryPill">Click controls to step through flows · F to fit</span>
+      </div>
+    </section>
+
+    <aside class="screen-inspector-drawer" id="screenInspectorDrawer" hidden aria-label="Screen inspector"></aside>
+
+    <section class="studio-panel-view" id="componentsGalleryView" hidden aria-label="Shared SwiftUI components"></section>
+  </main>
+
+  <div class="studio-toast-tooltip" id="studioToastTooltip" hidden></div>
+
+  <script type="module" src="/js/spatial_canvas_app.js"></script>
+</body>
+</html>

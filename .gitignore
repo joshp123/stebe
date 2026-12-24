@@ -1,0 +1,8 @@
+.DS_Store
+/stebe
+/stebe-visual-proof
+/dist/
+.stebe-out/
+**/.stebe-out/
+*.xcuserdata
+*.xcworkspace/xcuserdata/

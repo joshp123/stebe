@@ -1,0 +1,287 @@
+// Canonical Protobuf contract for Stebe compiled application screen graphs, scenarios, and element hit-boxes.
+
+syntax = "proto3";
+
+package stebe.v1;
+
+option go_package = "github.com/joshp123/stebe/gen/go/stebev1;stebev1";
+
+enum NavigationTransitionKind {
+  NAVIGATION_TRANSITION_KIND_UNSPECIFIED = 0;
+  NAVIGATION_TRANSITION_KIND_PUSH = 1;
+  NAVIGATION_TRANSITION_KIND_REPLACE = 2;
+  NAVIGATION_TRANSITION_KIND_SHEET = 3;
+  NAVIGATION_TRANSITION_KIND_POPOVER = 4;
+  NAVIGATION_TRANSITION_KIND_DISMISS = 5;
+  NAVIGATION_TRANSITION_KIND_TAB_SWITCH = 6;
+  NAVIGATION_TRANSITION_KIND_WITHIN_SCREEN_STATE_CHANGE = 7;
+}
+
+enum GraphCoverageStatus {
+  GRAPH_COVERAGE_STATUS_UNSPECIFIED = 0;
+  GRAPH_COVERAGE_STATUS_DECLARED_IN_SOURCE_CODE = 1;
+  GRAPH_COVERAGE_STATUS_EXHAUSTIVELY_CHECKED = 2;
+  GRAPH_COVERAGE_STATUS_PARTIALLY_CHECKED_WITHIN_LIMIT = 3;
+  GRAPH_COVERAGE_STATUS_UNVERIFIED = 4;
+}
+
+enum ElementVisualOrigin {
+  ELEMENT_VISUAL_ORIGIN_UNSPECIFIED = 0;
+  ELEMENT_VISUAL_ORIGIN_NATIVE_APPLE_CONTROL = 1;
+  ELEMENT_VISUAL_ORIGIN_DESIGN_SYSTEM_LAYOUT = 2;
+  ELEMENT_VISUAL_ORIGIN_REUSABLE_PRODUCT_COMPONENT = 3;
+  ELEMENT_VISUAL_ORIGIN_SCREEN_LOCAL_COMPOSITION = 4;
+  ELEMENT_VISUAL_ORIGIN_UNAPPROVED_CUSTOM_CHROME = 5;
+}
+
+enum ElementTextSourceKind {
+  ELEMENT_TEXT_SOURCE_KIND_UNSPECIFIED = 0;
+  ELEMENT_TEXT_SOURCE_KIND_EDITABLE_COPY = 1;
+  ELEMENT_TEXT_SOURCE_KIND_SCENARIO_DATA = 2;
+  ELEMENT_TEXT_SOURCE_KIND_SYSTEM_LABEL = 3;
+}
+
+message SourceCodeLocation {
+  string relative_file_path = 1;
+  uint32 start_line = 2;
+  uint32 start_column = 3;
+  uint32 end_line = 4;
+  uint32 end_column = 5;
+}
+
+message RectPoints {
+  double x = 1;
+  double y = 2;
+  double width = 3;
+  double height = 4;
+}
+
+message EdgeInsetsPoints {
+  double top = 1;
+  double leading = 2;
+  double bottom = 3;
+  double trailing = 4;
+}
+
+message DeviceHardwareProfile {
+  string profile_id = 1;         // e.g. "iphone-17-pro", "iphone-12-mini"
+  string display_name = 2;       // e.g. "iPhone 17 Pro", "iPhone 12 mini"
+  double logical_width_pt = 3;
+  double logical_height_pt = 4;
+  double pixel_scale = 5;
+  double corner_radius_pt = 6;
+  EdgeInsetsPoints safe_area_insets_pt = 7;
+  string top_cutout_kind = 8;    // "dynamic_island", "notch", "none"
+}
+
+message DynamicTypePreset {
+  string preset_id = 1;          // "default", "accessibility_large"
+  string display_name = 2;       // "Default (100%)", "Large Text (AX1)"
+}
+
+message ApplicationRegion {
+  string region_id = 1;
+  string display_title = 2;
+  string region_kind = 3;        // "main_tab", "root_flow", "modal_surface", "unreached_static"
+  repeated string root_screen_site_ids = 4;
+}
+
+message UnverifiedInteractionSite {
+  string unverified_id = 1;
+  string screen_site_id = 2;
+  string state_id = 3;
+  string unverified_kind = 4;    // "unopened_menu", "swipe_actions", "custom_gesture", "unreached_screen", "unresolved_symbol", "exploration_limit"
+  string control_label = 5;
+  string reason = 6;
+  SourceCodeLocation source_location = 7;
+  RectPoints frame_pt = 8;
+}
+
+message StackedScreenState {
+  string state_id = 1;
+  string display_title = 2;
+  string state_group = 3;
+  bool is_default_state = 4;
+  string caller_screen_site_id = 5;
+  string scenario_id = 6;
+  string model_state_summary = 7;
+  string behavioural_hash = 8;
+  string visual_group_key = 9;
+  bool has_same_visual_different_next_action = 10;
+  repeated string distinct_next_action_descriptions = 11;
+}
+
+message ScreenSiteDefinition {
+  string screen_site_id = 1;
+  string display_title = 2;
+  string region_id = 3;
+  string swift_type_name = 4;
+  string presentation_kind = 5;  // "root_tab", "root_screen", "pushed_detail", "modal_sheet", "static_unreached"
+  SourceCodeLocation source_location = 6;
+  repeated string caller_screen_site_ids = 7;
+  repeated string participating_flow_ids = 8;
+  repeated StackedScreenState stacked_states = 9;
+  repeated string used_component_names = 10;
+  repeated string used_copy_symbols = 11;
+  repeated string used_design_token_names = 12;
+  GraphCoverageStatus coverage_status = 13;
+  repeated UnverifiedInteractionSite unverified_sites = 14;
+  repeated string unresolved_symbol_references = 15;
+}
+
+message NavigationTransitionEdge {
+  string edge_id = 1;
+  string source_screen_site_id = 2;
+  string source_state_id = 3;
+  string trigger_node_id = 4;
+  RectPoints trigger_frame_pt = 5;
+  string target_screen_site_id = 6;
+  string target_state_id = 7;
+  string action_name = 8;
+  string human_label = 9;
+  NavigationTransitionKind transition_kind = 10;
+  string model_delta_summary = 11;
+  bool requires_scroll = 12;
+  bool is_cycle_back_edge = 13;
+  repeated string flow_ids = 14;
+  GraphCoverageStatus coverage_status = 15;
+  string verification_source = 16; // "verified_mounted_tap", "verified_scrolled_tap", "verified_segmented_picker", "verified_menu_action", "verified_context_menu", "verified_tab_bar", "verified_navigation_back", "static_ast_only"
+  uint32 folded_homogeneous_item_count = 17;
+  string scenario_id = 18;
+}
+
+message ViewBranchCoverageRecord {
+  string branch_id = 1;
+  string enclosing_view_type = 2;
+  string branch_kind = 3;
+  string condition_summary = 4;
+  bool executed_at_runtime = 5;
+  SourceCodeLocation source_location = 6;
+}
+
+message NamedUserFlow {
+  string flow_id = 1;
+  string display_title = 2;
+  string entry_screen_site_id = 3;
+  repeated string ordered_screen_site_ids = 4;
+  repeated string edge_ids = 5;
+  GraphCoverageStatus coverage_status = 6;
+}
+
+message ReusableComponentUsageRecord {
+  string component_name = 1;
+  SourceCodeLocation definition_location = 2;
+  bool is_shared_across_screens = 3;
+  repeated string used_in_screen_site_ids = 4;
+  repeated string used_in_flow_ids = 5;
+  repeated string child_component_names = 6;
+  repeated string used_copy_symbols = 7;
+  repeated string used_design_token_names = 8;
+  repeated string unresolved_symbol_references = 9;
+}
+
+message CopySymbolUsageRecord {
+  string copy_symbol = 1;
+  string preview_text = 2;
+  SourceCodeLocation definition_location = 3;
+  repeated string used_in_component_names = 4;
+  repeated string used_in_screen_site_ids = 5;
+  repeated string used_in_flow_ids = 6;
+}
+
+message DesignTokenDeclaration {
+  string token_axis = 1;
+  string token_name = 2;
+  SourceCodeLocation source_location = 3;
+  repeated string used_in_component_names = 4;
+  repeated string used_in_screen_site_ids = 5;
+  repeated string used_in_flow_ids = 6;
+}
+
+message RenderedElementBox {
+  string node_id = 1;
+  string parent_node_id = 2;
+  RectPoints frame_pt = 3;
+  string swift_component_name = 4;
+  ElementVisualOrigin visual_origin = 5;
+  ElementTextSourceKind text_source_kind = 6;
+  string copy_key = 7;
+  string rendered_text = 8;
+  double intrinsic_text_width_pt = 9;
+  bool is_text_truncated = 10;
+  double corner_radius_pt = 11;
+  double font_size_pt = 12;
+  bool is_interactive = 13;
+  string horizontal_alignment_mode = 14;
+  repeated string design_token_names = 15;
+  SourceCodeLocation source_location = 16;
+}
+
+message RenderedScreenElementBoxes {
+  string screen_site_id = 1;
+  string state_id = 2;
+  string device_profile_id = 3;
+  string appearance = 4;         // "light" or "dark"
+  string dynamic_type_size = 5;  // "default" or "accessibility_large"
+  string scenario_id = 6;
+  double logical_width_pt = 7;
+  double logical_height_pt = 8;
+  repeated RenderedElementBox elements = 9;
+}
+
+message RenderedScreenFragmentRef {
+  string screen_site_id = 1;
+  string state_id = 2;
+  string device_profile_id = 3;
+  string appearance = 4;
+  string dynamic_type_size = 5;
+  string scenario_id = 6;
+  string fragment_html_path = 7;
+  string element_boxes_pb_path = 8;
+  string browser_png_path = 9;
+  string reference_png_path = 10;
+  string content_hash = 11;
+  double content_diff_pct = 12;
+}
+
+message SampleDataScenarioSummary {
+  string scenario_id = 1;
+  string display_title = 2;
+  string description = 3;
+  string pinned_clock_iso8601 = 4;
+}
+
+message SampleDataScenarioManifest {
+  uint32 schema_version = 1;
+  string default_scenario_id = 2;
+  repeated SampleDataScenarioSummary scenarios = 3;
+}
+
+message ApplicationScreenGraph {
+  uint32 schema_version = 1;
+  string app_identifier = 2;
+  string app_display_name = 3;
+  string build_id = 4;
+  string source_tree_hash = 5;
+  int64 built_at_unix_ms = 6;
+  string render_backend = 7;
+  GraphCoverageStatus overall_coverage_status = 8;
+  string all_screens_contact_sheet_path = 9;
+
+  repeated DeviceHardwareProfile device_profiles = 10;
+  repeated DynamicTypePreset dynamic_type_presets = 11;
+  repeated ApplicationRegion regions = 12;
+  repeated ScreenSiteDefinition screen_sites = 13;
+  repeated NavigationTransitionEdge transition_edges = 14;
+  repeated NamedUserFlow named_flows = 15;
+  repeated ReusableComponentUsageRecord reusable_components = 16;
+  repeated CopySymbolUsageRecord copy_symbols = 17;
+  repeated DesignTokenDeclaration design_tokens = 18;
+  repeated string available_scenario_ids = 19;
+  repeated RenderedScreenFragmentRef rendered_fragments = 20;
+  repeated UnverifiedInteractionSite unverified_sites = 21;
+  string locked_appearance = 22;
+  uint32 total_view_branch_count = 23;
+  uint32 executed_view_branch_count = 24;
+  repeated ViewBranchCoverageRecord view_branches = 25;
+}
