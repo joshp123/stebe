@@ -2011,6 +2011,7 @@ public final class MountedGraphExplorer {
         let frame: CGRect
         let isButton: Bool
         let isHeader: Bool
+        let isImage: Bool
         let isEnabled: Bool
         let isSelected: Bool
     }
@@ -2044,6 +2045,7 @@ public final class MountedGraphExplorer {
                         frame: frame,
                         isButton: traits.contains(.button) || traits.contains(.link),
                         isHeader: traits.contains(.header),
+                        isImage: traits.contains(.image) && !traits.contains(.staticText),
                         isEnabled: !traits.contains(.notEnabled),
                         isSelected: traits.contains(.selected)
                     )
@@ -2331,8 +2333,9 @@ public final class MountedGraphExplorer {
                 return truncateCleanly(joined, limit: 34)
             }
         }
-        // 4. Fallback to first prominent non-button text near top of foreground view
-        for el in elements where !el.isButton && el.label.count >= 2 {
+        // 4. Fallback to first prominent non-button, non-image text near top of foreground view.
+        // Skip image-only accessibility elements (e.g. SF Symbols) whose labels are localized by the host OS.
+        for el in elements where !el.isButton && !el.isImage && el.label.count >= 2 {
             if el.label.caseInsensitiveCompare(screenDisplayTitle) != .orderedSame {
                 return truncateCleanly(el.label, limit: 34)
             }
