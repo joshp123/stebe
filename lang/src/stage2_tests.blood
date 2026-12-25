@@ -14,7 +14,8 @@ export palette SyncUpPalette for SyncUpTheme {
     let m = parse_module("ThemePalette.stebe", good)?
     m.proto_files.push(ProtoSchemaFile {
         rel_path: "syncups.proto", package_name: "syncups.v1",
-        enums: ["SyncUpTheme"], messages: Vec.new<ProtoMessageDecl>(),
+        enums: ["SyncUpTheme"], enum_decls: [ProtoEnumDecl { name: "SyncUpTheme", cases: ["unspecified", "appOrange", "appIndigo"] }],
+        messages: Vec.new<ProtoMessageDecl>(),
     })
     let proj = compile_modules([move m])?
     let sw = emit_module_swift(proj.modules[0], proj.modules, "base")
@@ -84,13 +85,13 @@ export sheet PureEditorSheet(draft: DraftItem, onSave: effect(DraftItem)) {
             SegmentedRing(
                 completed: edited.doneCount,
                 total: edited.totalCount,
-                lineWidth: raw(12),
+                lineWidth: 12,
                 trackColor: edited.theme.paletteInk,
                 progressColor: edited.theme.paletteFill,
             )
             .overlay {
                 Circle()
-                    .stroke(color.accent, lineWidth: raw(2))
+                    .stroke(color.accent, lineWidth: 2)
                     .rotation(Angle(degrees: -90));
             }
             ForEach($edited.attendees) { $person in

@@ -1,38 +1,38 @@
 namespace stebe
 
-pub fn check_flows_and_apps(modules: Vec<StebeModule>, idx: SymbolIndex, mut errors: Vec<Problem>) {
+pub fn check_flows_and_apps(modules: Vec<StebeModule>, idx: SymbolIndex, flow_irs: Vec<FlowIR>, mut errors: Vec<Problem>) {
     for m in modules {
         for f in m.flows {
             try { check_single_flow(f, m, idx)? } catch { Problem { at, code, message, fix } => errors.push(Problem { at, code, message, fix }) }
         }
+    }
+    if errors.is_empty() {
+        for ir in flow_irs {
+            try { verify_flow_ir(ir)? } catch { Problem { at, code, message, fix } => errors.push(Problem { at, code, message, fix }) }
+        }
+    }
+    for m in modules {
         for a in m.apps {
-            try { check_single_app(a, m, modules, idx)? } catch { Problem { at, code, message, fix } => errors.push(Problem { at, code, message, fix }) }
+            try { check_single_app(a, m, modules, idx, flow_irs)? } catch { Problem { at, code, message, fix } => errors.push(Problem { at, code, message, fix }) }
         }
     }
 }
 
 priv fn check_single_flow(f: FlowDecl, m: StebeModule, idx: SymbolIndex) fails { Problem } {
-    if f.states.is_empty() {
-        fail err(f.name.span, "E_FLOW", "flow '${f.name.text}' must declare at least one state")
-    }
+    if f.states.is_empty() { fail err(f.name.span, "E_FLOW", "flow '${f.name.text}' must declare at least one state") }
     let state_payloads = Map.new<str, str>()
     let route_set = Set.new<str>()
     let has_root_state = false
     for s in f.states {
-        if state_payloads.contains(s.name.text) {
-            fail err(s.name.span, "E_DUP_STATE", "duplicate state '${s.name.text}' in flow '${f.name.text}'")
-        }
+        if state_payloads.contains(s.name.text) { fail err(s.name.span, "E_DUP_STATE", "duplicate state '${s.name.text}' in flow '${f.name.text}'") }
         if !s.sample_expr.is_empty() && s.param_ty.is_empty() {
             fail err(s.name.span, "E_SAMPLE_UNUSED",
                 "sample expression on '${s.name.text}' in flow '${f.name.text}' is only valid on a parameterized state or route")
         }
         state_payloads.insert(s.name.text.clone(), s.param_ty.clone())
-        if s.is_route { let _ = route_set.insert(s.name.text.clone()) }
-        else { has_root_state = true }
+        if s.is_route { let _ = route_set.insert(s.name.text.clone()) } else { has_root_state = true }
     }
-    if !has_root_state {
-        fail err(f.name.span, "E_FLOW", "flow '${f.name.text}' must declare at least one root 'state' alongside its routes")
-    }
+    if !has_root_state { fail err(f.name.span, "E_FLOW", "flow '${f.name.text}' must declare at least one root 'state' alongside its routes") }
 
     let alert_set = Set.new<str>()
     for al in f.alerts {
@@ -55,6 +55,7 @@ priv fn check_single_flow(f: FlowDecl, m: StebeModule, idx: SymbolIndex) fails {
     let action_from = Map.new<str, Set<str>>()
     let adj = Map.new<str, Vec<str>>()
     for s in f.states { adj.insert(s.name.text.clone(), Vec.new<str>()) }
+    check_flow_after_timers(f, state_payloads, route_set, mut adj)?
 
     for al in f.alerts {
         for btn in al.buttons {
@@ -87,6 +88,7 @@ priv fn check_single_flow(f: FlowDecl, m: StebeModule, idx: SymbolIndex) fails {
         if !act.emit_effect.is_empty() && !flow_param_roots.contains(emit_root_ident(act.emit_effect)) {
             fail err(act.name.span, "E_UNKNOWN_ACTION", "action '${act.name.text}' emits unknown target '${act.emit_effect}'")
         }
+        check_action_motion(act, m, idx)?
         if act.present_alert is .Some(al_tok) {
             if !alert_set.contains(al_tok.text) {
                 fail err(al_tok.span, "E_ALERT_REF", "action '${act.name.text}' presents unknown alert '${al_tok.text}'")
@@ -97,6 +99,10 @@ priv fn check_single_flow(f: FlowDecl, m: StebeModule, idx: SymbolIndex) fails {
             if rs.is_none() && rf.is_none() {
                 fail err(sh_tok.span, "E_SHEET_REF",
                     "action '${act.name.text}' presents unknown sheet or flow '${sh_tok.text}'")
+            }
+        } else if act.nav_op == "stay" {
+            if act.emit_effect.is_empty() && !act.param_ty.is_empty() {
+                fail err(act.name.span, "E_ACTION_ARG", "action '${act.name.text}' declares unused parameter '${act.param_name}: ${act.param_ty}'")
             }
         } else if act.nav_op == "pop" || act.nav_op == "popToRoot" {
             if route_set.is_empty() {
@@ -135,7 +141,7 @@ priv fn check_single_flow(f: FlowDecl, m: StebeModule, idx: SymbolIndex) fails {
                 fail err(fs.span, "E_STATE", "action '${act.name.text}' references unknown state '${fs.text}'")
             }
             let _ = froms.insert(fs.text.clone())
-            if act.present_sheet.is_none() && act.present_alert.is_none() && act.nav_op != "pop" && act.nav_op != "popToRoot" {
+            if act.present_sheet.is_none() && act.present_alert.is_none() && act.nav_op != "pop" && act.nav_op != "popToRoot" && act.nav_op != "stay" {
                 if adj.lookup(fs.text) is .Some(list) {
                     list.push(act.target_state.text.clone())
                     adj.insert(fs.text.clone(), move list)

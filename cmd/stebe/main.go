@@ -36,7 +36,7 @@ func runStebeCLI(args []string) int {
 
 	if len(rest) > 0 && stebelang.IsProject(rest[0]) {
 		switch subcommand {
-		case "map", "impact", "check", "compare", "sig":
+		case "map", "impact", "compare", "sig":
 			if (subcommand == "compare" || subcommand == "impact") && len(rest) != 2 {
 				printStebeUsage()
 				return 2
@@ -55,6 +55,8 @@ func runStebeCLI(args []string) int {
 	switch subcommand {
 	case "fmt":
 		return runFmtCommand(rest)
+	case "check":
+		return runCheckCommand(rest)
 	case "build":
 		return runBuildCommand(rest)
 	case "xcode-phase":
@@ -85,16 +87,41 @@ func runStebeCLI(args []string) int {
 
 func printStebeUsage() {
 	fmt.Fprintln(os.Stderr, `Usage:
-  stebe fmt <stebeSourceDir> [--check]
-  stebe build <stebeSourceDir> [--out <outDir>]
+  stebe build <stebeSourceDir> [--out <outDir>] [--no-render|--skip-render] [--allow-unverified]
   stebe check <stebeSourceDir>
+  stebe fmt <stebeSourceDir> [--check]
   stebe sig <stebeSourceDir>
   stebe compare <originalDir> <candidateDir>
-  stebe build <appDirOrXcodeproj> [--out <outDir>] [--skip-render] [--exporter <script>]
-  stebe xcode-phase [<appDirOrXcodeproj>] [--out <outDir>]
   stebe map <appDirOrXcodeproj> [--out <outDir>]
   stebe impact <appDirOrXcodeproj> <symbol> [--out <outDir>]
-  stebe serve <appDirOrXcodeproj> [--out <outDir>] [--listen 0.0.0.0:7890] [--canvas-dir <dir>] [--skip-render]`)
+  stebe serve <appDirOrXcodeproj> [--out <outDir>] [--listen 0.0.0.0:7890] [--canvas-dir <dir>] [--skip-render]
+  stebe build <appDirOrXcodeproj> [--out <outDir>] [--no-render|--skip-render] [--exporter <script>]
+  stebe xcode-phase [<appDirOrXcodeproj>] [--out <outDir>]`)
+}
+
+func runCheckCommand(args []string) int {
+	pos, flagArgs := splitPositionalAndFlagArgs(args, map[string]bool{})
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	if err := fs.Parse(flagArgs); err != nil {
+		return 2
+	}
+	if len(pos) != 1 {
+		fmt.Fprintln(os.Stderr, "stebe check: usage: stebe check <stebeSourceDir>")
+		return 2
+	}
+	if !stebelang.IsProject(pos[0]) {
+		fmt.Fprintf(os.Stderr, "stebe check: %q is not a .stebe project\n", pos[0])
+		return 2
+	}
+	if err := stebelang.Check(pos[0]); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }
 
 func runFmtCommand(args []string) int {
@@ -146,9 +173,11 @@ func runBuildCommand(args []string) int {
 		"--exporter": true, "-exporter": true,
 	})
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
-	outDir := fs.String("out", "", "Output directory for Protobuf bundle, HTML fragments, and PNG contact sheet")
-	skipRender := fs.Bool("skip-render", false, "Emit static SwiftSyntax AST graph only without Catalyst rendering")
-	exporter := fs.String("exporter", "", "Optional explicit path to StebeLayerExporter run_exporter.sh")
+	outDir := fs.String("out", "", "Output directory for Protobuf bundle, native renders, and optical redline contact sheet")
+	skipRender := fs.Bool("skip-render", false, "Skip native storyboard rendering and optical redline (runs static, FlowIR, Swift compile, and store/journey checks)")
+	noRender := fs.Bool("no-render", false, "Alias for --skip-render")
+	allowUnverified := fs.Bool("allow-unverified", false, "Allow .stebe build with no Tests/ contract tests or compiled journeys")
+	exporter := fs.String("exporter", "", "Optional explicit path to StebeLayerExporter storyboard script")
 	if err := fs.Parse(flagArgs); err != nil {
 		return 2
 	}
@@ -160,7 +189,8 @@ func runBuildCommand(args []string) int {
 	res, err := builder.BuildApplicationArtifacts(builder.BuildApplicationOptions{
 		AppDirectory:       pos[0],
 		OutputDirectory:    *outDir,
-		SkipRender:         *skipRender,
+		SkipRender:         *skipRender || *noRender,
+		AllowUnverified:    *allowUnverified,
 		ExporterScriptPath: *exporter,
 	})
 	if err != nil {
@@ -176,7 +206,7 @@ func runBuildCommand(args []string) int {
 		len(res.Graph.NamedFlows), res.Graph.ExecutedViewBranchCount, res.Graph.TotalViewBranchCount,
 		len(res.Graph.ReusableComponents), len(res.Graph.UnverifiedSites))
 	if res.RenderSkipped {
-		fmt.Printf("  Renders:       SKIPPED (--skip-render; static graph only)\n")
+		fmt.Printf("  Renders:       SKIPPED (--no-render / --skip-render; static graph + Swift/store checks only)\n")
 	} else {
 		renderKind := "HTML/Protobuf"
 		if res.Graph.RenderBackend == "stebe_lang_native_catalyst" {

@@ -1,15 +1,7 @@
 import Foundation
 import Observation
 
-// Live and deterministic service implementations wired via `provide live` / `provide preview`.
-
-public struct LiveClock: Clock {
-    public init() {}
-
-    public func nowIso() -> String {
-        Date.now.ISO8601Format()
-    }
-}
+// Deterministic preview/in-memory service implementations. Live OS adapters live in Adapters/LiveAdapters.swift.
 
 public struct FixedClock: Clock {
     public let iso: String
@@ -20,40 +12,6 @@ public struct FixedClock: Clock {
 
     public func nowIso() -> String {
         iso
-    }
-}
-
-public struct FilePersistence: Persistence {
-    public let url: URL?
-
-    public init(url: URL? = FilePersistence.defaultPersistenceURL()) {
-        self.url = url
-    }
-
-    public static func defaultPersistenceURL() -> URL? {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return nil
-        }
-        let bundleId = Bundle.main.bundleIdentifier ?? "dev.stebe.sample.Flighty"
-        return base.appendingPathComponent(bundleId, isDirectory: true).appendingPathComponent("flighty.json")
-    }
-
-    public func loadCatalog() throws -> FlightyCatalog? {
-        guard let url, FileManager.default.fileExists(atPath: url.path) else {
-            return nil
-        }
-        let data = try Data(contentsOf: url)
-        return try JSONDecoder().decode(FlightyCatalog.self, from: data)
-    }
-
-    public func saveCatalog(catalog: FlightyCatalog) throws {
-        guard let url else { return }
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let data = try JSONEncoder().encode(catalog)
-        try data.write(to: url, options: .atomic)
     }
 }
 
@@ -519,16 +477,25 @@ public final class FlightyStore {
     public var loadErrorMessage: String = "Saved flights could not be read because the file is corrupted."
     public var persistenceErrorMessage: String? = nil
 
+    private let fallbackCatalog: FlightyCatalog
     private let clock: any Clock
     private let persistence: any Persistence
     private let flightFeed: any FlightFeed
 
     public init(
-        catalog: FlightyCatalog = StebeSample_defaultFlights.value,
+        catalog: FlightyCatalog? = nil,
         clock: any Clock,
         persistence: any Persistence,
         flightFeed: any FlightFeed
     ) {
+        let seed = catalog ?? FlightyCatalog(
+            flights: [],
+            alertChannels: [],
+            alertProfile: .all,
+            lastCalendarSyncIso: "",
+            calendarAccount: ""
+        )
+        self.fallbackCatalog = seed
         self.clock = clock
         self.persistence = persistence
         self.flightFeed = flightFeed
@@ -540,40 +507,22 @@ public final class FlightyStore {
                 self.lastCalendarSyncIso = loaded.lastCalendarSyncIso
                 self.calendarAccount = loaded.calendarAccount
             } else {
-                self.flights = catalog.flights
-                self.alertChannels = catalog.alertChannels
-                self.alertProfile = catalog.alertProfile == .unspecified ? .all : catalog.alertProfile
-                self.lastCalendarSyncIso = catalog.lastCalendarSyncIso
-                self.calendarAccount = catalog.calendarAccount
+                self.flights = seed.flights
+                self.alertChannels = seed.alertChannels
+                self.alertProfile = seed.alertProfile == .unspecified ? .all : seed.alertProfile
+                self.lastCalendarSyncIso = seed.lastCalendarSyncIso
+                self.calendarAccount = seed.calendarAccount
             }
         } catch {
             // Never silently overwrite unreadable user data on disk.
             self.flights = []
-            self.alertChannels = catalog.alertChannels
+            self.alertChannels = seed.alertChannels
             self.alertProfile = .all
             self.lastCalendarSyncIso = ""
-            self.calendarAccount = catalog.calendarAccount
+            self.calendarAccount = seed.calendarAccount
             self.hasLoadError = true
             self.loadErrorMessage = "Saved flight log could not be read: \(error.localizedDescription)"
         }
-    }
-
-    // MARK: - Deterministic Samples for Storyboard Routes & Alerts
-
-    public var sampleFlightId: String {
-        activeFlight?.id ?? flights.first?.id ?? "kl-861-20261225"
-    }
-
-    public var sampleLookupQuery: String {
-        "JL 44"
-    }
-
-    public var sampleMatchedFlight: FlightRecord {
-        if let lastMatchedFlight { return lastMatchedFlight }
-        if let found = try? flightFeed.lookupFlight(query: "JL 44", referenceIso: clock.nowIso()) {
-            return found
-        }
-        return flights.first ?? beginNewFlight()
     }
 
     // MARK: - Live Flight Board Queries
@@ -828,9 +777,21 @@ public final class FlightyStore {
 
     // MARK: - Mutations (Add / Lookup / Delete / Sync / Recovery)
 
+    private var nextGeneratedId: Int = 1
+
+    private func nextFlightId() -> String {
+        while true {
+            let candidate = "flight-\(nextGeneratedId)"
+            nextGeneratedId += 1
+            if !flights.contains(where: { $0.id == candidate }) {
+                return candidate
+            }
+        }
+    }
+
     public func beginNewFlight() -> FlightRecord {
         FlightRecord(
-            id: "flight-\(UUID().uuidString.prefix(8).lowercased())",
+            id: nextFlightId(),
             flightNumber: "BA 438",
             airline: "British Airways",
             airlineCode: "BA",
@@ -879,7 +840,7 @@ public final class FlightyStore {
             record.airline = "Commercial Carrier"
         }
         if record.id.isEmpty {
-            record.id = "flight-\(UUID().uuidString.prefix(8).lowercased())"
+            record.id = nextFlightId()
         }
         if record.departureIso.isEmpty {
             record.departureIso = clock.nowIso()
@@ -894,7 +855,7 @@ public final class FlightyStore {
     }
 
     public func addMatchedFlight() {
-        let record = sampleMatchedFlight
+        guard let record = lastMatchedFlight else { return }
         addFlight(record)
     }
 
@@ -903,19 +864,24 @@ public final class FlightyStore {
         persist()
     }
 
-    public func lookupFlight(_ query: String) async throws {
+    @discardableResult
+    public func lookupFlight(_ query: String) async throws(LookupFlightError) -> FlightRecord {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidate = trimmed.isEmpty ? sampleLookupQuery : trimmed
+        guard !trimmed.isEmpty else {
+            lookupErrorMessage = "Enter a flight number to look up."
+            throw LookupFlightError.notFound
+        }
         do {
-            let matched = try flightFeed.lookupFlight(query: candidate, referenceIso: clock.nowIso())
+            let matched = try flightFeed.lookupFlight(query: trimmed, referenceIso: clock.nowIso())
             lastMatchedFlight = matched
+            return matched
         } catch {
             lookupErrorMessage = error.localizedDescription
-            throw error
+            throw LookupFlightError.notFound
         }
     }
 
-    public func syncCalendar() async throws {
+    public func syncCalendar() async throws(SyncCalendarError) {
         do {
             let imported = try flightFeed.syncCalendar(referenceIso: clock.nowIso())
             for record in imported where !flights.contains(where: { $0.id == record.id }) {
@@ -925,17 +891,16 @@ public final class FlightyStore {
             persist()
         } catch {
             syncErrorMessage = error.localizedDescription
-            throw error
+            throw SyncCalendarError.syncFailed
         }
     }
 
     public func loadSampleData() {
-        let sample = StebeSample_defaultFlights.value
-        flights = sample.flights
-        alertChannels = sample.alertChannels
-        alertProfile = sample.alertProfile == .unspecified ? .all : sample.alertProfile
-        lastCalendarSyncIso = sample.lastCalendarSyncIso
-        calendarAccount = sample.calendarAccount
+        flights = fallbackCatalog.flights
+        alertChannels = fallbackCatalog.alertChannels
+        alertProfile = fallbackCatalog.alertProfile == .unspecified ? .all : fallbackCatalog.alertProfile
+        lastCalendarSyncIso = fallbackCatalog.lastCalendarSyncIso
+        calendarAccount = fallbackCatalog.calendarAccount
         hasLoadError = false
         persist()
     }
@@ -956,3 +921,19 @@ public final class FlightyStore {
         }
     }
 }
+
+#if STEBE_EXPORT_HOST || STEBE_JOURNEY_TEST
+public extension FlightyStore {
+    var sampleFlightId: String {
+        activeFlight?.id ?? flights.first?.id ?? "kl-861-20261225"
+    }
+
+    var sampleMatchedFlight: FlightRecord {
+        if let lastMatchedFlight { return lastMatchedFlight }
+        if let found = try? flightFeed.lookupFlight(query: "JL 44", referenceIso: clock.nowIso()) {
+            return found
+        }
+        return flights.first ?? beginNewFlight()
+    }
+}
+#endif

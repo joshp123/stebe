@@ -20,10 +20,12 @@ priv fn parse_module_inner(file: str, src: str, for_fmt: bool) -> (StebeModule, 
     let proto_imports = Vec.new<ProtoImportDecl>()
     let sample_imports = Vec.new<SampleImportDecl>()
     let tokens_decls = Vec.new<TokensDecl>()
+    let motions = Vec.new<MotionDecl>()
     let palettes = Vec.new<PaletteDecl>()
     let roles = Vec.new<RoleDecl>()
     let copies = Vec.new<CopyDecl>()
     let services = Vec.new<ServiceDecl>()
+    let stores = Vec.new<StoreDecl>()
     let components = Vec.new<ComponentDecl>()
     let variants = Vec.new<VariantDecl>()
     let flows = Vec.new<FlowDecl>()
@@ -54,6 +56,8 @@ priv fn parse_module_inner(file: str, src: str, for_fmt: bool) -> (StebeModule, 
         let kw = p.expect_ident()?
         if kw.text == "tokens" {
             tokens_decls.push(p.parse_tokens(exported, kw.span)?)
+        } else if kw.text == "motion" {
+            motions.push(p.parse_motion(exported)?)
         } else if kw.text == "palette" {
             palettes.push(p.parse_palette(exported)?)
         } else if kw.text == "role" {
@@ -62,6 +66,8 @@ priv fn parse_module_inner(file: str, src: str, for_fmt: bool) -> (StebeModule, 
             copies.push(p.parse_copy(exported)?)
         } else if kw.text == "service" {
             services.push(p.parse_service(exported)?)
+        } else if kw.text == "store" {
+            stores.push(p.parse_store(exported)?)
         } else if kw.text == "schema" {
             fail err_fix(
                 kw.span,
@@ -122,10 +128,12 @@ priv fn parse_module_inner(file: str, src: str, for_fmt: bool) -> (StebeModule, 
         proto_files: Vec.new<ProtoSchemaFile>(),
         sample_files: Vec.new<ParsedSampleFile>(),
         tokens_decls: move tokens_decls,
+        motions: move motions,
         palettes: move palettes,
         roles: move roles,
         copies: move copies,
         services: move services,
+        stores: move stores,
         components: move components,
         variants: move variants,
         flows: move flows,

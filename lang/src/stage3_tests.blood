@@ -95,7 +95,7 @@ export component MessyCard(title: String, onSave: effect()) requires {
         }
         Button(MessyCopy.save, action: onSave)
           .padding(space.tight)
-          .frame(height: raw(44))
+          .frame(height: hitTarget.touch)
     }
       .background(color.elevated)
       .clipShape(RoundedRectangle(cornerRadius: radius.card, style: .continuous))
@@ -109,7 +109,7 @@ export component MessyCard(title: String, onSave: effect()) requires {
     assert pass1.contains("    title = \"Hello\";\n")
     assert pass1.contains("    slot header;\n")
     assert pass1.contains("    local count: Int = 0;\n")
-    assert pass1.contains("        .frame(height: raw(44));\n")
+    assert pass1.contains("        .frame(height: hitTarget.touch);\n")
     assert pass1.contains("    .clipShape(RoundedRectangle(cornerRadius: radius.card, style: .continuous));\n")
     assert !pass1.contains("StebeRadius.")
     assert !pass1.contains("};")

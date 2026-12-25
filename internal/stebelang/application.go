@@ -16,14 +16,15 @@ import (
 )
 
 // PreparedApplication holds staged Swift sources produced by `stebe-lang build`
-// ready for parallel simulator compilation, contract test execution, and storyboard capture.
+// ready for parallel simulator compilation, contract/journey test execution, and storyboard capture.
 type PreparedApplication struct {
-	Name      string
-	AppSource string
-	BundleDir string
+	Name              string
+	AppSource         string
+	BundleDir         string
+	JourneyRunnerPath string
 }
 
-// PrepareApplicationSwift runs `stebe-lang build` and stages all generated + pure-Foundation Swift sources.
+// PrepareApplicationSwift runs `stebe-lang build` and stages all generated + hand-written Swift sources.
 func PrepareApplicationSwift(source, output, workspace string) (*PreparedApplication, error) {
 	if err := ValidateHandWrittenSwift(source); err != nil {
 		return nil, err
@@ -35,7 +36,7 @@ func PrepareApplicationSwift(source, output, workspace string) (*PreparedApplica
 	if err != nil {
 		return nil, fmt.Errorf("expected one Stebe app declaration: %w", err)
 	}
-	name := string(raw)
+	name := strings.TrimSpace(string(raw))
 	if name == "" || filepath.Base(name) != name || !filepath.IsLocal(name) {
 		return nil, fmt.Errorf("invalid app name %q", name)
 	}
@@ -50,16 +51,44 @@ func PrepareApplicationSwift(source, output, workspace string) (*PreparedApplica
 	if err := os.CopyFS(appSource, os.DirFS(swift)); err != nil {
 		return nil, err
 	}
+
+	journeyRunnerPath := locateJourneyRunner(output, workspace)
 	return &PreparedApplication{
-		Name:      name,
-		AppSource: appSource,
-		BundleDir: filepath.Join(output, name+".app"),
+		Name:              name,
+		AppSource:         appSource,
+		BundleDir:         filepath.Join(output, name+".app"),
+		JourneyRunnerPath: journeyRunnerPath,
 	}, nil
 }
 
-// BuildProductAndRunTests compiles the iOS Simulator `.app` bundle and runs `<source>/Tests/`
-// contract tests concurrently against the staged Swift sources.
+func locateJourneyRunner(output, workspace string) string {
+	candidates := []string{
+		filepath.Join(output, "StebeJourneyRunner.swift"),
+		filepath.Join(output, "swift", "StebeJourneyRunner.swift"),
+	}
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			dst := filepath.Join(workspace, "StebeJourneyRunner.swift")
+			if raw, rErr := os.ReadFile(p); rErr == nil {
+				if wErr := os.WriteFile(dst, raw, 0o644); wErr == nil {
+					return dst
+				}
+			}
+			return p
+		}
+	}
+	return ""
+}
+
+// BuildProductAndRunTests compiles the iOS Simulator `.app` bundle and runs compiled journeys
+// and `<source>/Tests/` contract tests concurrently against the staged Swift sources.
 func BuildProductAndRunTests(source string, prep *PreparedApplication) error {
+	return BuildProductAndRunTestsWithOptions(source, prep, os.Getenv("STEBE_ALLOW_UNVERIFIED") == "1")
+}
+
+// BuildProductAndRunTestsWithOptions compiles the iOS Simulator `.app` bundle and executes
+// store/journey verification concurrently, optionally allowing unverified builds when explicitly requested.
+func BuildProductAndRunTestsWithOptions(source string, prep *PreparedApplication, allowUnverified bool) error {
 	var wg sync.WaitGroup
 	var appErr, testErr error
 	wg.Add(2)
@@ -69,7 +98,7 @@ func BuildProductAndRunTests(source string, prep *PreparedApplication) error {
 	}()
 	go func() {
 		defer wg.Done()
-		testErr = runContractTests(source, prep.Name, prep.AppSource)
+		testErr = runContractTests(source, prep.Name, prep.AppSource, prep.JourneyRunnerPath, allowUnverified)
 	}()
 	wg.Wait()
 	if appErr != nil {
@@ -111,7 +140,98 @@ func stageHandWrittenSwift(source, swift string) error {
 			return err
 		}
 	}
+
+	// Stage dedicated live adapter Swift files from `<source>/Adapters/*.swift` into the module root
+	// so `swiftc`, simulator builds, contract tests, and storyboard hosts compile them together.
+	adaptersDir := filepath.Join(source, "Adapters")
+	if adapterEntries, err := os.ReadDir(adaptersDir); err == nil {
+		for _, e := range adapterEntries {
+			n := e.Name()
+			if e.IsDir() || filepath.Ext(n) != ".swift" {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(swift, n)); err == nil {
+				return fmt.Errorf("adapter Swift file %q collides with an existing Swift file in module output", filepath.ToSlash(filepath.Join("Adapters", n)))
+			}
+			raw, rErr := os.ReadFile(filepath.Join(adaptersDir, n))
+			if rErr != nil {
+				return rErr
+			}
+			if wErr := os.WriteFile(filepath.Join(swift, n), raw, 0o644); wErr != nil {
+				return wErr
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	return nil
+}
+
+func collectAppBuildSwiftFiles(dir string) ([]string, error) {
+	all, err := filepath.Glob(filepath.Join(dir, "*.swift"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(all)
+	files := make([]string, 0, len(all))
+	for _, p := range all {
+		base := filepath.Base(p)
+		if base == "StebeStoryboardHost.swift" || base == "StebeJourneyRunner.swift" {
+			continue
+		}
+		files = append(files, p)
+	}
+	return files, nil
+}
+
+// TypecheckApplicationSwift runs fast cached `swiftc -typecheck` on emitted + hand-written Swift sources
+// so `stebe check` catches broken Swift expressions and mismatched store calls without building a binary.
+func TypecheckApplicationSwift(moduleName, swiftDir string) (int, error) {
+	files, err := collectAppBuildSwiftFiles(swiftDir)
+	if err != nil {
+		return 0, err
+	}
+	if len(files) == 0 {
+		return 0, nil
+	}
+	tc := resolveSwiftToolchain()
+	if tc.err != nil {
+		return 0, tc.err
+	}
+	if moduleName == "" {
+		moduleName = "StebeApp"
+	}
+
+	cacheKey, err := hashSwiftInputs("stebe-typecheck-v1:"+tc.swiftcPath+":"+tc.sdkPath+":"+tc.targetTriple+":"+moduleName+":", files)
+	if err != nil {
+		return 0, err
+	}
+	cacheDir := filepath.Join(os.TempDir(), "stebe-typecheck-cache-v1")
+	cacheStamp := filepath.Join(cacheDir, "ok-"+cacheKey)
+	if _, statErr := os.Stat(cacheStamp); statErr == nil {
+		return len(files), nil
+	}
+
+	args := []string{
+		"-sdk", tc.sdkPath,
+		"-target", tc.targetTriple,
+		"-swift-version", "6",
+		"-parse-as-library",
+		"-module-name", moduleName,
+		"-typecheck",
+	}
+	args = append(args, files...)
+
+	cmd := exec.Command(tc.swiftcPath, args...)
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		return len(files), fmt.Errorf("swiftc -typecheck failed:\n%s", strings.TrimSpace(string(out)))
+	}
+
+	if mkErr := os.MkdirAll(cacheDir, 0o755); mkErr == nil {
+		_ = os.WriteFile(cacheStamp, []byte("ok\n"), 0o644)
+	}
+	return len(files), nil
 }
 
 func hashSwiftInputs(tag string, files []string) (string, error) {
@@ -133,7 +253,7 @@ func hashSwiftInputs(tag string, files []string) (string, error) {
 }
 
 func buildSimulatorProduct(name, source, bundle string) error {
-	files, err := filepath.Glob(filepath.Join(source, "*.swift"))
+	files, err := collectAppBuildSwiftFiles(source)
 	if err != nil {
 		return err
 	}
@@ -200,9 +320,9 @@ func resolveCompiledRedlinerBinary(scriptPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(append([]byte("stebe-redline-v1:"), raw...))
+	sum := sha256.Sum256(append([]byte("stebe-redline-v2:"), raw...))
 	key := hex.EncodeToString(sum[:])[:20]
-	cacheDir := filepath.Join(os.TempDir(), "stebe-redline-cache-v1")
+	cacheDir := filepath.Join(os.TempDir(), "stebe-redline-cache-v2")
 	binPath := filepath.Join(cacheDir, "optical_redline-"+key)
 	if info, statErr := os.Stat(binPath); statErr == nil && !info.IsDir() {
 		return binPath, nil
@@ -232,16 +352,30 @@ func InspectLayout(renders, output string) error {
 	if err != nil {
 		return err
 	}
-	c := exec.Command(binPath, renders, filepath.Join(output, "layout.png"), "4")
-	var buf strings.Builder
-	c.Stdout = io.MultiWriter(os.Stdout, &buf)
-	c.Stderr = os.Stderr
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("inspect rendered layouts: %w", err)
+	outPng := filepath.Join(output, "layout.png")
+	c := exec.Command(binPath, renders, outPng, "4")
+	var stdoutBuf, stderrBuf strings.Builder
+	c.Stdout = io.MultiWriter(os.Stdout, &stdoutBuf)
+	c.Stderr = io.MultiWriter(os.Stderr, &stderrBuf)
+	runErr := c.Run()
+
+	// Always write layout.txt even when optical_redline exits non-zero on optical errors
+	// so developers and agents can inspect every diagnostic alongside layout.png.
+	if stdoutBuf.Len() > 0 {
+		cleanReport := strings.ReplaceAll(stdoutBuf.String(), outPng, "layout.png")
+		if wErr := os.WriteFile(filepath.Join(output, "layout.txt"), []byte(cleanReport), 0o644); wErr != nil {
+			if runErr != nil {
+				return fmt.Errorf("optical layout audit failed (%w) and writing layout.txt failed: %v", runErr, wErr)
+			}
+			return fmt.Errorf("write layout.txt: %w", wErr)
+		}
 	}
-	cleanReport := strings.ReplaceAll(buf.String(), filepath.Join(output, "layout.png"), "layout.png")
-	if err := os.WriteFile(filepath.Join(output, "layout.txt"), []byte(cleanReport), 0o644); err != nil {
-		return fmt.Errorf("write layout.txt: %w", err)
+	if runErr != nil {
+		detail := strings.TrimSpace(stderrBuf.String())
+		if detail != "" {
+			return fmt.Errorf("optical layout audit failed: %s", detail)
+		}
+		return fmt.Errorf("inspect rendered layouts: %w", runErr)
 	}
 	return nil
 }

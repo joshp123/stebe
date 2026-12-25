@@ -74,6 +74,54 @@ func TestStebeCheckCLIRejectsHandWrittenSwiftUI(t *testing.T) {
 	if code := runStebeCLI([]string{"check", appDir}); code != 1 {
 		t.Fatalf("runStebeCLI(check, rogueApp) = %d, want 1", code)
 	}
+	if code := runStebeCLI([]string{"check"}); code != 2 {
+		t.Fatalf("runStebeCLI(check) = %d, want 2", code)
+	}
+}
+
+func TestStebeBuildNoRenderFlagAlias(t *testing.T) {
+	root := t.TempDir()
+	appDir := filepath.Join(root, "Demo")
+	if err := os.MkdirAll(filepath.Join(appDir, "Tests"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "Demo.stebe"), []byte("module Demo;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "Tests", "ExerciseDemo.swift"), []byte("import Foundation\n@main struct ExerciseDemo { static func main() {} }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stub := filepath.Join(root, "fake-stebe-lang.sh")
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+verb="$1"
+if [[ "$verb" == "dependencies" ]]; then
+    echo '{"Schemas":[],"Samples":[]}'
+    exit 0
+fi
+if [[ "$verb" == "build" ]]; then
+    out="$3"
+    mkdir -p "$out/swift"
+    printf 'DemoApp' > "$out/product-name"
+    : > "$out/app_graph.pb"
+    cat > "$out/Application.swift" <<'EOF'
+import SwiftUI
+@main struct DemoApp: App { var body: some Scene { WindowGroup { Text("Hi") } } }
+EOF
+    exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEBE_LANG", stub)
+
+	outDir := filepath.Join(root, "out")
+	if code := runStebeCLI([]string{"build", appDir, "--out", outDir, "--no-render"}); code != 0 {
+		t.Fatalf("runStebeCLI(build, --no-render) = %d, want 0", code)
+	}
 }
 
 func TestStebeFmtCLIRouting(t *testing.T) {

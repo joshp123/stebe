@@ -3,6 +3,7 @@ module CopyDeck;
 export copy SyncCopy {
     listTitle = "Daily Sync-ups";
     loadErrorTitle = "An error occurred";
+    retryLabel = "Retry";
     loadSampleData = "Load sample data";
     newSyncUpTitle = "New sync-up";
     dismissLabel = "Dismiss";

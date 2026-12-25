@@ -10,13 +10,13 @@ import AddFlightSheet;
 
 export flow MyFlightsFlow(store: FlightyStore) navigation: stack {
     local searchQuery: String = "";
-    local lookupQuery: String = "JL 44";
+    local lookupQuery: String = "";
 
     state upcoming;
     state past;
     state quickLookup;
     state lookingUp;
-    state lookupFound;
+    state lookupFound(flight: FlightRecord) sample: store.sampleMatchedFlight;
     state lookupError;
     route flightDetail(flightId: String) sample: store.sampleFlightId;
 
@@ -27,10 +27,11 @@ export flow MyFlightsFlow(store: FlightyStore) navigation: stack {
         button FlightsCopy.cancelLabel(cancel) -> dismiss;
     }
 
-    request lookupFlight(query: String) from quickLookup, lookupError -> lookingUp fails { notFound } {
-        on .found -> become lookupFound;
+    request lookupFlight(query: String) from quickLookup -> lookingUp fails { notFound } {
+        on .found(flight: FlightRecord) -> become lookupFound(flight);
         on fail .notFound -> become lookupError;
     }
+    action cancelLookup from lookingUp { become quickLookup; }
     action showUpcoming from upcoming, past, quickLookup, lookupFound, lookupError { become upcoming; }
     action showPast from upcoming, past { become past; }
     action openQuickLookup from upcoming, past, lookupError { become quickLookup; }
@@ -95,12 +96,12 @@ export flow MyFlightsFlow(store: FlightyStore) navigation: stack {
     }
 
     view lookingUp {
-        FlightLoadingScreen();
+        FlightLoadingScreen(onCancel: cancelLookup);
     }
 
     view lookupFound {
         LookupResultScreen(
-            flight: store.sampleMatchedFlight,
+            flight: flight,
             onAddFlight: addFoundFlight,
             onOpenDetail: openFlightDetail,
             onBack: showUpcoming,

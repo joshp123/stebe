@@ -65,10 +65,12 @@ pub fn fmt_flow(mut w: FmtWriter, f: FlowDecl) {
         if wrote { w.out.push("\n") }
         for st in f.states {
             w.flush_comments_to(st.name.span.line, 1)
+            let pre = if st.is_terminal { "terminal " } else if st.is_recursive { "recursive " } else { "" }
             let kw = if st.is_route { "route" } else { "state" }
             let prm = if st.param_name.is_empty() { "" } else { "(${st.param_name}: ${st.param_ty})" }
             let smp = if st.sample_expr.is_empty() { "" } else { " sample: ${st.sample_expr}" }
-            w.out.push("    $kw ${st.name.text}$prm$smp;\n")
+            let aft = if st.after_ms > 0 { " after ${st.after_ms}ms -> become ${st.after_target.text}" } else { "" }
+            w.out.push("    $pre$kw ${st.name.text}$prm$smp$aft;\n")
         }
         wrote = true
     }
@@ -140,24 +142,28 @@ priv fn fmt_action(mut w: FmtWriter, act: ActionDecl, dialog_names: Set<str>) {
     let prm = if act.param_name.is_empty() { "" } else { "(${act.param_name}: ${act.param_ty})" }
     let froms = Vec.new<str>()
     for fs in act.from_states { froms.push(fs.text.clone()) }
+    let wi = if act.when_idle { " whenIdle" } else { "" }
     let smp = if act.sample_expr.is_empty() { "" } else { " sample: ${act.sample_expr}" }
-    let hdr = "    $kw ${act.name.text}$prm from ${std.text.join(froms, ", ")}$smp"
-    let em = if act.emit_effect.is_empty() { "" } else { "emit ${act.emit_effect}, " }
+    let hdr = "    $kw ${act.name.text}$prm from ${std.text.join(froms, ", ")}$wi$smp"
+    let em = if act.emit_effect.is_empty() { "" }
+        else if act.emit_arg.is_empty() { "emit ${act.emit_effect}, " }
+        else { "emit ${act.emit_effect}(${act.emit_arg}), " }
+    let mot = if act.motion_token is .Some(mt) { " with motion.${mt.text}" } else { "" }
     let body = if act.present_alert is .Some(at) {
         let akw = if dialog_names.contains(at.text) { "dialog" } else { "alert" }
         let aa = if act.alert_arg.is_empty() { "" } else { "(${act.alert_arg})" }
-        "${em}present $akw ${at.text}$aa;"
+        "${em}present $akw ${at.text}$aa$mot;"
     } else if act.present_sheet is .Some(sh) {
         let call = fmt_arg_list("${em}present ${sh.text}", act.present_args, false, 2).0
-        "$call;"
+        "$call$mot;"
     } else if act.nav_op == "push" {
         let ta = if act.target_arg.is_empty() { "" } else { "(${act.target_arg})" }
-        "${em}push ${act.target_state.text}$ta;"
+        "${em}push ${act.target_state.text}$ta$mot;"
     } else if !act.nav_op.is_empty() {
-        "${em}${act.nav_op};"
+        "${em}${act.nav_op}$mot;"
     } else {
         let ta = if act.target_arg.is_empty() { "" } else { "(${act.target_arg})" }
-        "${em}become ${act.target_state.text}$ta;"
+        "${em}become ${act.target_state.text}$ta$mot;"
     }
     let single = "$hdr { $body }"
     if !body.contains("\n") && single.len() <= 120 {
@@ -207,7 +213,11 @@ pub fn fmt_app(mut w: FmtWriter, a: AppDecl) {
     }
     for pb in a.provides {
         if wrote { w.out.push("\n") }
-        w.out.push("    provide ${pb.env_name.text} {\n")
+        let lbl = if pb.world_label.is_empty() { "" } else { " \"${pb.world_label}\"" }
+        w.out.push("    provide ${pb.env_name.text}$lbl {\n")
+        if !pb.seed_sample.is_empty() {
+            w.out.push("        seed: ${pb.seed_sample};\n")
+        }
         for b in pb.bindings {
             if b.impl_expr.starts_with("${b.service_name.text}.") {
                 w.out.push("        ${b.impl_expr};\n")

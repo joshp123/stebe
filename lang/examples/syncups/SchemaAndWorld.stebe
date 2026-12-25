@@ -11,3 +11,25 @@ export service Persistence {
     loadSyncUps() throws -> [SyncUp]?;
     saveSyncUps(items: [SyncUp]) throws -> Void;
 }
+
+export service SystemSettings {
+    openAppSettings() -> Void;
+}
+
+export store SyncUpsStore needs { Clock, Persistence, SystemSettings } {
+    query syncUps: [SyncUp];
+    query hasLoadError: Bool;
+    query loadErrorMessage: String;
+    query persistenceErrorMessage: String?;
+    query syncUp(id: String) -> SyncUp?;
+    query meetingRef(syncUpId: String, meetingId: String) -> SyncUpMeetingRef;
+    query meeting(for: SyncUpMeetingRef) -> Meeting?;
+    command createSyncUp(_ draft: SyncUp);
+    command updateSyncUp(_ edited: SyncUp);
+    command deleteSyncUp(id: String);
+    command loadSampleData();
+    command saveMeeting(for: String);
+    command nextSpeaker(_ syncUpId: String);
+    command openSettings();
+    request reloadSyncUps() fails { failed };
+}

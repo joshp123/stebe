@@ -262,6 +262,9 @@ priv fn emit_single_mod_swift(md: ModifierCall, lvl: u64, ctx: ViewEmitCtx, mut 
         out.push("\n${pad}    .onDelete { $target($$0) }")
         return
     }
+    if !is_allowed_declarative_modifier(md.name.text) {
+        return
+    }
     let margs = Vec.new<str>()
     for a in md.args {
         let val = map_token_expr(a.expr)
@@ -290,41 +293,37 @@ priv fn emit_single_mod_swift(md: ModifierCall, lvl: u64, ctx: ViewEmitCtx, mut 
     }
 }
 
-pub fn emit_flow_alerts_swift(alerts: Vec<AlertDecl>, mut out: str) {
-    for al in alerts {
-        let aname = al.name.text
-        if !al.param_ty.is_empty() {
-            let bind_expr = "Binding(get: { alert_$aname != nil }, set: { if !$$0 { alert_$aname = nil } })"
-            if al.is_dialog {
-                out.push("\n        .confirmationDialog(${al.title_expr}, isPresented: $bind_expr, titleVisibility: .visible, presenting: alert_$aname) { ${al.param_name} in\n")
+pub fn emit_flow_alerts_ir_swift(modals: Vec<IRModal>, mut out: str) {
+    for md in modals {
+        if md.kind == "sheet" { continue }
+        let aname = md.name
+        let scase = swift_ident(md.swift_case)
+        let bind_expr = "Binding(get: { if case .$scase = machine.activeModal { return true }; return false }, set: { if !$$0 { machine.swiftUIBindingDismiss() } })"
+        if !md.param_ty.is_empty() {
+            if md.kind == "dialog" {
+                out.push("\n        .confirmationDialog(${md.title_expr}, isPresented: $bind_expr, titleVisibility: .visible, presenting: machine.alertPayload_$aname) { ${md.param_name} in\n")
             } else {
-                out.push("\n        .alert(${al.title_expr}, isPresented: $bind_expr, presenting: alert_$aname) { ${al.param_name} in\n")
+                out.push("\n        .alert(${md.title_expr}, isPresented: $bind_expr, presenting: machine.alertPayload_$aname) { ${md.param_name} in\n")
             }
-            emit_alert_buttons_swift(al, mut out)
-            out.push("        } message: { _ in\n            Text(${al.message_expr})\n        }")
+            emit_alert_buttons_ir_swift(md, mut out)
+            out.push("        } message: { _ in\n            Text(${md.message_expr})\n        }")
         } else {
-            if al.is_dialog {
-                out.push("\n        .confirmationDialog(${al.title_expr}, isPresented: $$alert_$aname, titleVisibility: .visible) {\n")
+            if md.kind == "dialog" {
+                out.push("\n        .confirmationDialog(${md.title_expr}, isPresented: $bind_expr, titleVisibility: .visible) {\n")
             } else {
-                out.push("\n        .alert(${al.title_expr}, isPresented: $$alert_$aname) {\n")
+                out.push("\n        .alert(${md.title_expr}, isPresented: $bind_expr) {\n")
             }
-            emit_alert_buttons_swift(al, mut out)
-            out.push("        } message: {\n            Text(${al.message_expr})\n        }")
+            emit_alert_buttons_ir_swift(md, mut out)
+            out.push("        } message: {\n            Text(${md.message_expr})\n        }")
         }
     }
 }
 
-priv fn emit_alert_buttons_swift(al: AlertDecl, mut out: str) {
-    let bi = 0u64
-    while bi < al.buttons.len() {
-        let btn = al.buttons[bi]
+priv fn emit_alert_buttons_ir_swift(md: IRModal, mut out: str) {
+    for btn in md.buttons {
         let rarg = if btn.role_kind.is_empty() { "" } else { ", role: .${btn.role_kind}" }
-        let stmts = Vec.new<str>()
-        if !btn.emit_effect.is_empty() { stmts.push("${btn.emit_effect}(${btn.emit_arg})") }
-        if !btn.target_state.is_empty() { stmts.push("machine.alert_${al.name.text}_$bi()") }
-        if btn.nav_op == "pop" { stmts.push("if !path.isEmpty { path.removeLast() }") }
-        else if btn.nav_op == "popToRoot" { stmts.push("path.removeAll()") }
-        out.push("            Button(${btn.label_expr}$rarg) { ${std.text.join(stmts, "; ")} }\n")
-        bi += 1
+        let eff = if btn.emit_effect.is_empty() { "" } else { " ${btn.emit_effect}(${btn.emit_arg})" }
+        // Bug 1 fix: guard machine.confirm_<alert>_<i>() BEFORE emitting any store mutation!
+        out.push("            Button(${btn.label_expr}$rarg) { guard machine.confirm_${md.name}_${btn.index}() else { return };$eff }\n")
     }
 }

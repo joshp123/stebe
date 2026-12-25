@@ -32,21 +32,33 @@ type contractIndex struct {
 	Schemas []schemaIndex `json:"schemas"`
 	Samples []sampleIndex `json:"samples"`
 }
+type enumDeclIndex struct {
+	Name  string   `json:"name"`
+	Cases []string `json:"cases"`
+}
 type schemaIndex struct {
-	Path     string         `json:"rel_path"`
-	Package  string         `json:"package_name"`
-	Enums    []string       `json:"enums"`
-	Messages []messageIndex `json:"messages"`
+	Path      string          `json:"rel_path"`
+	Package   string          `json:"package_name"`
+	Enums     []string        `json:"enums"`
+	EnumDecls []enumDeclIndex `json:"enum_decls"`
+	Messages  []messageIndex  `json:"messages"`
 }
 type messageIndex struct {
 	Name   string   `json:"name"`
 	Fields []string `json:"fields"`
 }
+type entityRefIndex struct {
+	EntityType string `json:"entity_type"`
+	EntityID   string `json:"entity_id"`
+	FieldName  string `json:"field_name"`
+	TargetID   string `json:"target_id"`
+}
 type sampleIndex struct {
-	Name      string          `json:"name"`
-	Message   string          `json:"message"`
-	Path      string          `json:"path"`
-	Summaries []entitySummary `json:"summaries"`
+	Name      string           `json:"name"`
+	Message   string           `json:"message"`
+	Path      string           `json:"path"`
+	Summaries []entitySummary  `json:"summaries"`
+	Refs      []entityRefIndex `json:"refs"`
 }
 type entitySummary struct {
 	Type string   `json:"entity_type"`
@@ -128,7 +140,7 @@ func resolveContracts(source, work, output string, deps dependencies) error {
 		if err := prototext.Unmarshal(data, msg); err != nil {
 			return fmt.Errorf("%s: %w", s.Path, err)
 		}
-		sample := sampleIndex{s.Name, s.Message, s.Path, []entitySummary{}}
+		sample := sampleIndex{s.Name, s.Message, s.Path, []entitySummary{}, []entityRefIndex{}}
 		visibility := "internal"
 		if s.Exported {
 			visibility = "public"

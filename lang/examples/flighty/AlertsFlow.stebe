@@ -33,7 +33,7 @@ export sheet FlightyProSheet(accountLabel: String) requires {
                     .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: radius.card, style: .continuous)
-                            .strokeBorder(color.proGold, lineWidth: raw(1));
+                            .strokeBorder(color.proGold, lineWidth: 1);
                     }
                 }
                 slot proFeatures {
@@ -69,7 +69,7 @@ export sheet FlightyProSheet(accountLabel: String) requires {
                     .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
-                            .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                            .strokeBorder(color.borderSubtle, lineWidth: 1);
                     }
                 }
             }

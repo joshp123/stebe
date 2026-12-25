@@ -81,6 +81,9 @@ export tokens {
     icon search "magnifyingglass";
 }
 
+export motion cardSpring spring(response: 0.35, damping: 0.82) reduced: fade(0.18);
+export motion quickSnap snappy(0.25) reduced: instant;
+
 export palette ReminderListPalette for ReminderListColor {
     default case unspecified fill #0066D6 #0A6CFF ink #FFFFFF label "Blue";
     case blue fill #0066D6 #0A6CFF ink #FFFFFF label "Blue";

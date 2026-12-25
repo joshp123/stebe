@@ -4,20 +4,24 @@ import SyncUpFormSheet;
 import SyncUpsFlow;
 
 app SyncUps {
-    model SyncUpsStore needs { Clock, Persistence };
+    model SyncUpsStore needs { Clock, Persistence, SystemSettings };
 
     root -> SyncUpsMainFlow(store: model, run_reloadSyncUps: model.reloadSyncUps);
 
     sheet syncUpForm(draft: SyncUp) -> SyncUpFormSheet;
 
     provide live {
+        seed: defaultSyncUps;
         Clock.Live;
         Persistence.File;
+        SystemSettings.Live;
     }
 
     provide preview {
+        seed: defaultSyncUps;
         Clock.Fixed("2026-12-25T09:41:00Z");
         Persistence.InMemory;
+        SystemSettings.Preview;
     }
 
     journey editFromListAndDetail using preview {

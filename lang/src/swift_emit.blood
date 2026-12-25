@@ -1,8 +1,9 @@
 namespace stebe
 
-priv fn emit_component_swift(c: ComponentDecl, body: ViewNode, mut out: str) {
+priv fn emit_component_swift(c: ComponentDecl, file_path: str, body: ViewNode, mut out: str) {
     let vis = if c.exported { "public " } else { "internal " }
     let uses_dismiss = view_uses_dismiss(body)
+    out.push("#sourceLocation(file: \"$file_path\", line: ${c.name.span.line})\n")
     out.push("${vis}struct ${c.name.text}: View {\n")
     for p in c.params {
         if p.is_binding { out.push("    @Binding public var ${swift_ident(p.name.text)}: ${p.ty}\n") }
@@ -32,7 +33,7 @@ priv fn emit_component_swift(c: ComponentDecl, body: ViewNode, mut out: str) {
     out.push("    }\n")
     out.push("    public var body: some View {\n")
     emit_view_swift(body, 2, false, Set.new<str>(), Map.new<str, str>(), mut out)
-    out.push("    }\n}\n\n")
+    out.push("    }\n}\n#sourceLocation()\n\n")
 }
 
 pub fn emit_module_swift(m: StebeModule, all_modules: Vec<StebeModule>, active_variant: str) -> str {
@@ -43,6 +44,7 @@ pub fn emit_module_swift(m: StebeModule, all_modules: Vec<StebeModule>, active_v
     out.push("\n")
 
     for td in m.tokens_decls { emit_tokens_swift(td, mut out) }
+    emit_motions_swift(m, all_modules, mut out)
     for pal in m.palettes { emit_palette_swift(pal, mut out) }
     for r in m.roles { emit_role_swift(r, mut out) }
     for cp in m.copies { emit_copy_swift(cp, mut out) }
@@ -59,8 +61,9 @@ pub fn emit_module_swift(m: StebeModule, all_modules: Vec<StebeModule>, active_v
                 }
             }
         }
-        emit_component_swift(c, chosen_body, mut out)
+        emit_component_swift(c, m.file_path, chosen_body, mut out)
     }
+    let all_wired = extract_wired_controls(all_modules)
     for f in m.flows {
         let chosen_views = f.views.clone()
         if active_variant != "base" {
@@ -72,7 +75,8 @@ pub fn emit_module_swift(m: StebeModule, all_modules: Vec<StebeModule>, active_v
                 }
             }
         }
-        emit_flow_swift(f, chosen_views, mut out)
+        let ir = lower_flow_ir(f, m, all_modules, all_wired)
+        emit_flow_swift(f, ir, chosen_views, mut out)
     }
     for a in m.apps {
         out.push("public struct ${a.name.text}RootView: View {\n")

@@ -1,0 +1,342 @@
+namespace stebe
+
+// Single Typed FlowIR: the single source of truth lowered once from every checked `flow`.
+// Consumed by the <5ms model checker, journey verifier, storyboard planner, wired-control
+// graph, Protobuf emitter, and pure-Foundation Swift FlowMachine + SwiftUI emitter so they
+// cannot disagree by construction.
+
+pub struct IRPhase {
+    name: str,
+    param_name: str,
+    param_ty: str,
+    sample_expr: str,
+    is_terminal: bool,
+    after_ms: u64,
+    after_target: str,
+    line: u64,
+}
+
+pub struct IRRoute {
+    name: str,
+    param_name: str,
+    param_ty: str,
+    sample_expr: str,
+    is_recursive: bool,
+    line: u64,
+}
+
+pub struct IRModalButton {
+    index: u64,
+    label_expr: str,
+    role_kind: str,
+    nav_op: str, // "" | "pop" | "popToRoot"
+    target_state: str,
+    emit_effect: str,
+    emit_arg: str,
+    line: u64,
+}
+
+pub struct IRModal {
+    kind: str, // "sheet" | "alert" | "dialog"
+    name: str, // action name for sheets; alert/dialog name for alerts/dialogs
+    swift_case: str, // collision-free case inside ActiveModal ("sheet_<name>" | "alert_<name>")
+    target_component: str, // sheet component/flow name, "" for alerts/dialogs
+    param_name: str,
+    param_ty: str,
+    sample_expr: str,
+    title_expr: str,
+    message_expr: str,
+    present_args: Vec<ViewArg>,
+    buttons: Vec<IRModalButton>,
+    from_states: Vec<str>,
+    has_dismiss_control: bool,
+    line: u64,
+}
+
+pub struct IRTransition {
+    name: str,
+    is_event: bool,
+    when_idle: bool,
+    kind: str, // "become" | "push" | "pop" | "popToRoot" | "stay" | "present_sheet" | "present_alert" | "present_dialog"
+    param_name: str,
+    param_ty: str,
+    sample_expr: str,
+    from_states: Vec<str>,
+    target_state: str,
+    target_arg: str,
+    target_modal_case: str,
+    target_modal_name: str,
+    emit_effect: str,
+    emit_arg: str,
+    invalidates_tickets: bool,
+    line: u64,
+}
+
+pub struct IRRequestArm {
+    case_name: str,
+    param_name: str,
+    param_ty: str,
+    target_state: str,
+    target_arg: str,
+    is_failure: bool,
+}
+
+pub struct IRRequest {
+    name: str,
+    param_name: str,
+    param_ty: str,
+    from_states: Vec<str>,
+    pending_state: str,
+    fails_cases: Vec<str>,
+    arms: Vec<IRRequestArm>,
+    line: u64,
+}
+
+pub struct FlowIR {
+    flow_qname: str,
+    module_name: str,
+    name: str,
+    file_path: str,
+    exported: bool,
+    use_nav_stack: bool,
+    line: u64,
+    initial_phase: str,
+    phases: Vec<IRPhase>,
+    routes: Vec<IRRoute>,
+    modals: Vec<IRModal>,
+    transitions: Vec<IRTransition>,
+    requests: Vec<IRRequest>,
+    controls: Vec<WiredControlEdge>,
+}
+
+pub fn modal_case_for_sheet(action_name: str) -> str { "sheet_$action_name" }
+pub fn modal_case_for_alert(alert_name: str) -> str { "alert_$alert_name" }
+
+pub fn FlowIR.is_route_name(ir: FlowIR, name: str) -> bool {
+    for r in ir.routes {
+        if r.name == name { return true }
+    }
+    false
+}
+
+pub fn FlowIR.has_routes(ir: FlowIR) -> bool { !ir.routes.is_empty() }
+
+pub fn FlowIR.has_modals(ir: FlowIR) -> bool { !ir.modals.is_empty() }
+
+pub fn FlowIR.has_sheets(ir: FlowIR) -> bool {
+    for md in ir.modals {
+        if md.kind == "sheet" { return true }
+    }
+    false
+}
+
+pub fn FlowIR.has_after_timers(ir: FlowIR) -> bool {
+    for p in ir.phases {
+        if p.after_ms > 0 { return true }
+    }
+    false
+}
+
+pub fn FlowIR.find_modal_by_case(ir: FlowIR, scase: str) -> Option<IRModal> {
+    for md in ir.modals {
+        if md.swift_case == scase { return .Some(md.clone()) }
+    }
+    .None
+}
+
+pub fn FlowIR.find_transition(ir: FlowIR, name: str) -> Option<IRTransition> {
+    for tr in ir.transitions {
+        if tr.name == name { return .Some(tr.clone()) }
+    }
+    .None
+}
+
+pub fn FlowIR.find_request(ir: FlowIR, name: str) -> Option<IRRequest> {
+    for rq in ir.requests {
+        if rq.name == name { return .Some(rq.clone()) }
+    }
+    .None
+}
+
+priv fn sheet_has_dismiss_control(target_name: str, modules: Vec<StebeModule>) -> bool {
+    for om in modules {
+        for c in om.components {
+            if c.name.text == target_name { return view_uses_dismiss(c.body) }
+        }
+        for fl in om.flows {
+            if fl.name.text == target_name {
+                for vw in fl.views {
+                    if view_uses_dismiss(vw.body) { return true }
+                }
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn lower_flow_ir(f: FlowDecl, m: StebeModule, modules: Vec<StebeModule>, all_controls: Vec<WiredControlEdge>) -> FlowIR {
+    let fq = "${m.name.text}.${f.name.text}"
+    let phases = Vec.new<IRPhase>()
+    let routes = Vec.new<IRRoute>()
+    for s in f.states {
+        if s.is_route {
+            routes.push(IRRoute {
+                name: s.name.text.clone(), param_name: s.param_name.clone(), param_ty: s.param_ty.clone(),
+                sample_expr: s.sample_expr.clone(), is_recursive: s.is_recursive, line: s.name.span.line,
+            })
+        } else {
+            phases.push(IRPhase {
+                name: s.name.text.clone(), param_name: s.param_name.clone(), param_ty: s.param_ty.clone(),
+                sample_expr: s.sample_expr.clone(), is_terminal: s.is_terminal,
+                after_ms: s.after_ms, after_target: s.after_target.text.clone(), line: s.name.span.line,
+            })
+        }
+    }
+    let init_phase = if !phases.is_empty() { phases[0].name.clone() } else { "" }
+
+    let alert_is_dialog = Map.new<str, bool>()
+    for al in f.alerts { alert_is_dialog.insert(al.name.text.clone(), al.is_dialog) }
+
+    let modals = Vec.new<IRModal>()
+    for act in f.actions {
+        let .Some(sh) = act.present_sheet else { continue }
+        let froms = Vec.new<str>()
+        for fs in act.from_states { froms.push(fs.text.clone()) }
+        let can_dismiss = sheet_has_dismiss_control(sh.text, modules)
+        modals.push(IRModal {
+            kind: "sheet", name: act.name.text.clone(), swift_case: modal_case_for_sheet(act.name.text),
+            target_component: sh.text.clone(), param_name: act.param_name.clone(), param_ty: act.param_ty.clone(),
+            sample_expr: act.sample_expr.clone(), title_expr: "", message_expr: "",
+            present_args: act.present_args.clone(), buttons: Vec.new<IRModalButton>(),
+            from_states: move froms, has_dismiss_control: can_dismiss, line: act.name.span.line,
+        })
+    }
+    for al in f.alerts {
+        let froms = Vec.new<str>()
+        let fallback_sample = ""
+        for act in f.actions {
+            let .Some(pal) = act.present_alert else { continue }
+            if pal.text != al.name.text { continue }
+            if fallback_sample.is_empty() && !act.sample_expr.is_empty() {
+                fallback_sample = act.sample_expr.clone()
+            }
+            for fs in act.from_states { froms.push(fs.text.clone()) }
+        }
+        let sample_src = if !al.sample_expr.is_empty() { al.sample_expr.clone() } else { move fallback_sample }
+        let btns = Vec.new<IRModalButton>()
+        let bi = 0u64
+        while bi < al.buttons.len() {
+            let b = al.buttons[bi]
+            btns.push(IRModalButton {
+                index: bi, label_expr: b.label_expr.clone(), role_kind: b.role_kind.clone(),
+                nav_op: b.nav_op.clone(), target_state: b.target_state.clone(),
+                emit_effect: b.emit_effect.clone(), emit_arg: b.emit_arg.clone(), line: b.span.line,
+            })
+            bi += 1
+        }
+        let mkind = if al.is_dialog { "dialog" } else { "alert" }
+        let can_dismiss = !btns.is_empty()
+        modals.push(IRModal {
+            kind: move mkind, name: al.name.text.clone(), swift_case: modal_case_for_alert(al.name.text),
+            target_component: "", param_name: al.param_name.clone(), param_ty: al.param_ty.clone(),
+            sample_expr: move sample_src, title_expr: al.title_expr.clone(), message_expr: al.message_expr.clone(),
+            present_args: Vec.new<ViewArg>(), buttons: move btns, from_states: move froms,
+            has_dismiss_control: can_dismiss, line: al.name.span.line,
+        })
+    }
+
+    let transitions = Vec.new<IRTransition>()
+    for act in f.actions {
+        let froms = Vec.new<str>()
+        for fs in act.from_states { froms.push(fs.text.clone()) }
+        let kind = "become"
+        let tstate = act.target_state.text.clone()
+        let targ = act.target_arg.clone()
+        let tmodal_case = ""
+        let tmodal_name = ""
+        if act.present_alert is .Some(al) {
+            kind = if alert_is_dialog.lookup(al.text) == .Some(true) { "present_dialog" } else { "present_alert" }
+            tmodal_case = modal_case_for_alert(al.text)
+            tmodal_name = al.text.clone()
+            tstate = ""
+            targ = act.alert_arg.clone()
+        } else if act.present_sheet is .Some(sh) {
+            kind = "present_sheet"
+            tmodal_case = modal_case_for_sheet(act.name.text)
+            tmodal_name = sh.text.clone()
+            tstate = ""
+            targ = act.param_name.clone()
+        } else if !act.nav_op.is_empty() {
+            kind = act.nav_op.clone()
+        }
+        transitions.push(IRTransition {
+            name: act.name.text.clone(), is_event: act.is_event, when_idle: act.when_idle, kind: move kind,
+            param_name: act.param_name.clone(), param_ty: act.param_ty.clone(),
+            sample_expr: act.sample_expr.clone(), from_states: move froms,
+            target_state: move tstate, target_arg: move targ,
+            target_modal_case: move tmodal_case, target_modal_name: move tmodal_name,
+            emit_effect: act.emit_effect.clone(), emit_arg: act.emit_arg.clone(),
+            invalidates_tickets: true, line: act.name.span.line,
+        })
+    }
+
+    let requests = Vec.new<IRRequest>()
+    for req in f.requests {
+        let froms = Vec.new<str>()
+        for fs in req.from_states { froms.push(fs.text.clone()) }
+        let fcases = Vec.new<str>()
+        for fc in req.fails_cases { fcases.push(fc.text.clone()) }
+        let arms = Vec.new<IRRequestArm>()
+        for arm in req.arms {
+            arms.push(IRRequestArm {
+                case_name: arm.case_name.text.clone(), param_name: arm.param_name.clone(),
+                param_ty: arm.param_ty.clone(), target_state: arm.target_state.text.clone(),
+                target_arg: arm.target_arg.clone(), is_failure: arm.is_failure,
+            })
+        }
+        requests.push(IRRequest {
+            name: req.name.text.clone(), param_name: req.param_name.clone(), param_ty: req.param_ty.clone(),
+            from_states: move froms, pending_state: req.pending_state.text.clone(),
+            fails_cases: move fcases, arms: move arms, line: req.name.span.line,
+        })
+    }
+
+    let flow_controls = Vec.new<WiredControlEdge>()
+    for wc in all_controls {
+        if wc.flow_qname == fq { flow_controls.push(wc.clone()) }
+    }
+
+    FlowIR {
+        flow_qname: move fq, module_name: m.name.text.clone(), name: f.name.text.clone(),
+        file_path: m.file_path.clone(), exported: f.exported, use_nav_stack: f.use_nav_stack,
+        line: f.name.span.line, initial_phase: move init_phase,
+        phases: move phases, routes: move routes, modals: move modals,
+        transitions: move transitions, requests: move requests, controls: move flow_controls,
+    }
+}
+
+pub fn lower_project_flow_irs(modules: Vec<StebeModule>, all_controls: Vec<WiredControlEdge>) -> Vec<FlowIR> {
+    let out = Vec.new<FlowIR>()
+    for m in modules {
+        for f in m.flows {
+            out.push(lower_flow_ir(f, m, modules, all_controls))
+        }
+    }
+    move out
+}
+
+pub fn drop_last_str(items: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    if items.len() <= 1 { return move out }
+    let i = 0u64
+    while i + 1 < items.len() { out.push(items[i].clone()); i += 1 }
+    move out
+}
+
+pub fn find_flow_ir(irs: Vec<FlowIR>, qname: str) -> Option<FlowIR> {
+    for ir in irs {
+        if ir.flow_qname == qname { return .Some(ir.clone()) }
+    }
+    .None
+}

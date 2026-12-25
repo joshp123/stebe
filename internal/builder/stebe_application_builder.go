@@ -34,6 +34,7 @@ type BuildApplicationOptions struct {
 	OutputDirectory     string
 	SkipRender          bool
 	SkipVisualProof     bool
+	AllowUnverified     bool
 	AnalyzerScriptPath  string
 	ExporterScriptPath  string
 	PreRenderedBoxesDir string
@@ -284,13 +285,12 @@ func BuildApplicationArtifacts(opts BuildApplicationOptions) (res *BuildApplicat
 	return res, nil
 }
 
-// buildStebeLangApplicationArtifacts runs the fast, single-source `.stebe` pipeline:
-//   1. `stebe-lang` compiles SwiftUI modules, clean `<Product>.app`, `app_graph.pb`, `map.txt`,
-//      `app.sig`, and export-only `StebeStoryboardHost.swift`, then runs `<source>/Tests/` contract tests.
-//   2. Decodes `app_graph.pb` directly into `ApplicationScreenGraph` & `SampleDataScenarioManifest`.
-//   3. Unless `--skip-render`, runs `run_stebe_storyboard.sh` to capture native PNGs + foreground-only
-//      `element_boxes`, converts them to `.pb`, and runs `optical_redline.swift` -> `layout.txt` + `layout.png`.
-//   4. Publishes atomically while preserving `stebe-lang`'s single-source `map.txt` and `app.sig`.
+// buildStebeLangApplicationArtifacts runs the single canonical `.stebe` pipeline:
+//   Stage 1: Swift boundary guard + `.proto`/`.textproto` contracts + Blood static & FlowIR model checks
+//   Stage 2: `swiftc` simulator `.app` compile + compiled `.stebe` journeys & `Tests/` store checks
+//   Stage 3: Native storyboard capture + hard-gating `optical_redline` (`layout.txt` + `layout.png`,
+//            both preserved in `--out` even when optical errors fail the build)
+//   Publish: Atomic swap preserving `stebe-lang`'s single-source `map.txt` and `app.sig`.
 func buildStebeLangApplicationArtifacts(
 	opts BuildApplicationOptions,
 	absAppDir string,
@@ -323,10 +323,12 @@ func buildStebeLangApplicationArtifacts(
 		OutputDirectory: absOutDir,
 	}
 
-	// Run simulator product build + contract tests concurrently with native storyboard capture.
+	allowUnverified := opts.AllowUnverified || os.Getenv("STEBE_ALLOW_UNVERIFIED") == "1"
+
+	// Run simulator product build + compiled journeys/contract tests concurrently with native storyboard capture.
 	productErrCh := make(chan error, 1)
 	go func() {
-		productErrCh <- stebelang.BuildProductAndRunTests(absAppDir, prep)
+		productErrCh <- stebelang.BuildProductAndRunTestsWithOptions(absAppDir, prep, allowUnverified)
 	}()
 
 	var renderErr error
@@ -403,7 +405,9 @@ func buildStebeLangApplicationArtifacts(
 	if !res.RenderSkipped {
 		if _, mErr := os.Stat(filepath.Join(rendersDir, "render_manifest.json")); mErr == nil {
 			if err := stebelang.InspectLayout(rendersDir, stagingDir); err != nil {
-				return nil, err
+				preserveRedlineArtifacts(stagingDir, absOutDir)
+				return nil, fmt.Errorf("%w (diagnostics preserved at %s and %s)",
+					err, filepath.Join(absOutDir, "layout.txt"), filepath.Join(absOutDir, "layout.png"))
 			}
 			graph.AllScreensContactSheetPath = "layout.png"
 			res.ContactSheetPath = filepath.Join(absOutDir, "layout.png")
@@ -632,6 +636,20 @@ func collectAndConvertRenderedArtifacts(
 	}
 
 	return refs, len(boxJSONPaths), boxesBySiteState, nil
+}
+
+func preserveRedlineArtifacts(stagingDir, absOutDir string) {
+	if err := os.MkdirAll(absOutDir, 0o755); err != nil {
+		return
+	}
+	for _, name := range []string{"layout.txt", "layout.png"} {
+		src := filepath.Join(stagingDir, name)
+		data, err := os.ReadFile(src)
+		if err != nil {
+			continue
+		}
+		_ = os.WriteFile(filepath.Join(absOutDir, name), data, 0o644)
+	}
 }
 
 func atomicSwapPublishedOutput(stagingDir, absOutDir string) error {

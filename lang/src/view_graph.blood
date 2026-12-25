@@ -272,24 +272,30 @@ priv fn first_child_label(node: ViewNode) -> str {
 }
 
 pub fn check_wired_actions_for_flow(
-    f: FlowDecl,
-    flow_qname: str,
-    edges: Vec<WiredControlEdge>,
+    ir: FlowIR,
     mut errors: Vec<Problem>,
 ) {
     let wired = Set.new<str>()
-    for e in edges {
-        if e.flow_qname == flow_qname {
-            let _ = wired.insert("${e.from_state}::${e.action_name}")
+    for e in ir.controls {
+        let _ = wired.insert("${e.from_state}::${e.action_name}")
+    }
+    for tr in ir.transitions {
+        if tr.is_event { continue }
+        for fs in tr.from_states {
+            let key = "$fs::${tr.name}"
+            if !wired.contains(key) {
+                errors.push(err(span_of(ir.file_path, tr.line, 1), "E_UNWIRED_ACTION",
+                    "action '${tr.name}' is declared from '$fs' in '${ir.name}' but no control in view '$fs' invokes it (use 'event' if system-triggered)"))
+            }
         }
     }
-    for act in f.actions {
-        if act.is_event { continue }
-        for fs in act.from_states {
-            let key = "${fs.text}::${act.name.text}"
+    for rq in ir.requests {
+        for fs in rq.from_states {
+            let key = "$fs::${rq.name}"
             if !wired.contains(key) {
-                errors.push(err(act.name.span, "E_UNWIRED_ACTION",
-                    "action '${act.name.text}' is declared from '${fs.text}' in '${f.name.text}' but no control in view '${fs.text}' invokes it (use 'event' if system-triggered)"))
+                errors.push(err_fix(span_of(ir.file_path, rq.line, 1), "E_UNWIRED_REQUEST",
+                    "request '${rq.name}' is declared from '$fs' in '${ir.name}' but no control in view '$fs' triggers it",
+                    "wire a Button/control in `view $fs` to `action: ${rq.name}` or remove '$fs' from its `from` states"))
             }
         }
     }

@@ -43,6 +43,12 @@ pub fn contract_inputs(modules: Vec<StebeModule>) -> str {
 }
 
 @derive(std.Json)
+pub struct ProtoEnumDecl {
+    name: str,
+    cases: Vec<str>,
+}
+
+@derive(std.Json)
 pub struct ProtoMessageDecl {
     name: str,
     fields: Vec<str>,
@@ -53,7 +59,16 @@ pub struct ProtoSchemaFile {
     rel_path: str,
     package_name: str,
     enums: Vec<str>,
+    enum_decls: Vec<ProtoEnumDecl>,
     messages: Vec<ProtoMessageDecl>,
+}
+
+@derive(std.Json)
+pub struct SampleEntityRef {
+    entity_type: str,
+    entity_id: str,
+    field_name: str,
+    target_id: str,
 }
 
 @derive(std.Json)
@@ -68,6 +83,29 @@ pub struct ParsedSampleFile {
     message: str,
     path: str,
     summaries: Vec<SampleEntitySummary>,
+    refs: Vec<SampleEntityRef>,
+}
+
+@derive(std.Json)
+priv struct WireSchemaV1 {
+    rel_path: str,
+    package_name: str,
+    enums: Vec<str>,
+    messages: Vec<ProtoMessageDecl>,
+}
+
+@derive(std.Json)
+priv struct WireSampleV1 {
+    name: str,
+    message: str,
+    path: str,
+    summaries: Vec<SampleEntitySummary>,
+}
+
+@derive(std.Json)
+priv struct WireContractIndexV1 {
+    schemas: Vec<WireSchemaV1>,
+    samples: Vec<WireSampleV1>,
 }
 
 @derive(std.Json)
@@ -76,7 +114,41 @@ pub struct ContractIndex {
     samples: Vec<ParsedSampleFile>,
 }
 
-pub fn bind_contracts(mut modules: Vec<StebeModule>, path: str) needs { std.sys.Fs } fails { ProblemList, std.sys.IoError, std.Malformed } {
+priv fn decode_contract_index(data: str, path: str) -> ContractIndex fails { ProblemList } {
+    if data.contains("\"enum_decls\"") {
+        return try { std.json.decode<ContractIndex>(data)? } catch {
+            _ => {
+                let errs = Vec.new<Problem>()
+                errs.push(err(span_of(path, 1, 1), "E_PROTO", "invalid compiler contract index"))
+                fail ProblemList { items: move errs }
+            }
+        }
+    }
+    let w = try { std.json.decode<WireContractIndexV1>(data)? } catch {
+        _ => {
+            let errs = Vec.new<Problem>()
+            errs.push(err(span_of(path, 1, 1), "E_PROTO", "invalid compiler contract index"))
+            fail ProblemList { items: move errs }
+        }
+    }
+    let schemas = Vec.new<ProtoSchemaFile>()
+    for s in w.schemas {
+        schemas.push(ProtoSchemaFile {
+            rel_path: s.rel_path.clone(), package_name: s.package_name.clone(),
+            enums: s.enums.clone(), enum_decls: Vec.new<ProtoEnumDecl>(), messages: s.messages.clone(),
+        })
+    }
+    let samples = Vec.new<ParsedSampleFile>()
+    for sm in w.samples {
+        samples.push(ParsedSampleFile {
+            name: sm.name.clone(), message: sm.message.clone(), path: sm.path.clone(),
+            summaries: sm.summaries.clone(), refs: Vec.new<SampleEntityRef>(),
+        })
+    }
+    ContractIndex { schemas: move schemas, samples: move samples }
+}
+
+pub fn bind_contracts(mut modules: Vec<StebeModule>, path: str, project_dir: str) needs { std.sys.Fs } fails { ProblemList, std.sys.IoError, std.Malformed } {
     let has_contracts = for m in modules {
         if !m.proto_imports.is_empty() || !m.sample_imports.is_empty() { break true }
     } else { false }
@@ -87,18 +159,14 @@ pub fn bind_contracts(mut modules: Vec<StebeModule>, path: str) needs { std.sys.
         fail ProblemList { items: move errors }
     }
     let data = std.sys.Fs.read_text(path)?
-    let idx = try { std.json.decode<ContractIndex>(data)? } catch {
-        _ => {
-            errors.push(err(span_of(path, 1, 1), "E_PROTO", "invalid compiler contract index"))
-            fail ProblemList { items: move errors }
-        }
-    }
+    let idx = decode_contract_index(data, path)?
     let i = 0u64
     while i < modules.len() {
         for p in modules[i].proto_imports.clone() {
             let found = for f in idx.schemas {
                 if p.rel_path.text == f.rel_path {
-                    modules[i].proto_files.push(f.clone())
+                    let enriched = enrich_proto_schema_enums(f, project_dir)
+                    modules[i].proto_files.push(move enriched)
                     break true
                 }
             } else { false }
@@ -107,7 +175,8 @@ pub fn bind_contracts(mut modules: Vec<StebeModule>, path: str) needs { std.sys.
         for s in modules[i].sample_imports.clone() {
             let found = for f in idx.samples {
                 if s.name.text == f.name && s.message_name.text == f.message && s.rel_path.text == f.path {
-                    modules[i].sample_files.push(f.clone())
+                    let enriched = enrich_sample_refs(f, project_dir)
+                    modules[i].sample_files.push(move enriched)
                     break true
                 }
             } else { false }

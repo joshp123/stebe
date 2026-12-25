@@ -18,6 +18,7 @@ export component SyncUpsLoadingView requires {
 
 export component SyncUpsLoadErrorView(
     errorMessage: String,
+    onRetry: effect(),
     onLoadSampleData: effect(),
     onAddSyncUp: effect(),
 ) requires {
@@ -29,6 +30,9 @@ export component SyncUpsLoadErrorView(
         } description: {
             Text(errorMessage);
         } actions: {
+            Button(SyncCopy.retryLabel, action: onRetry)
+                .buttonStyle(.bordered)
+                .controlSize(.large);
             Button(SyncCopy.loadSampleData, action: onLoadSampleData)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large);

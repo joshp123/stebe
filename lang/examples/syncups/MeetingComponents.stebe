@@ -11,12 +11,12 @@ export component MeetingProgressBar(progress: Double, theme: SyncUpTheme) requir
         slot track {
             RoundedRectangle(cornerRadius: radius.progressTrack)
                 .fill(theme.paletteInk)
-                .frame(height: raw(20));
+                .frame(height: 20);
         }
         slot indicator {
             ProgressView(value: progress)
                 .tint(theme.paletteFill)
-                .frame(height: raw(12))
+                .frame(height: 12)
                 .padding(.horizontal);
         }
     }
@@ -35,7 +35,7 @@ export component SpeakerRingView(
         SegmentedRing(
             completed: completedSegments,
             total: totalSegments,
-            lineWidth: raw(12),
+            lineWidth: 12,
             trackColor: theme.paletteInk,
             progressColor: theme.paletteFill,
         )

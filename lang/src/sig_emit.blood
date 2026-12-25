@@ -50,6 +50,10 @@ pub fn format_app_sig(modules: Vec<StebeModule>) -> str {
             }
         }
 
+        for mt in m.motions {
+            lines.push("motion $mn.${mt.name.text} ${format_motion_curve(mt.primary)} reduced=${format_motion_curve(mt.reduced)} @ $fp:${mt.name.span.line}")
+        }
+
         for pal in m.palettes {
             let cs = Vec.new<str>()
             for c in pal.cases { cs.push(c.name.text.clone()) }
@@ -96,6 +100,12 @@ pub fn format_app_sig(modules: Vec<StebeModule>) -> str {
             lines.push("service $mn.${svc.name.text} { ${std.text.join(mparts, "; ")} } @ $fp:${svc.name.span.line}")
         }
 
+        for st in m.stores {
+            let mparts = Vec.new<str>()
+            for mem in st.members { mparts.push("${mem.kind} ${mem.name.text}") }
+            lines.push("store $mn.${st.name.text} { ${std.text.join(mparts, "; ")} } @ $fp:${st.name.span.line}")
+        }
+
         for c in m.components {
             let kind = if c.is_sheet { "sheet" } else { "component" }
             let slots = Vec.new<str>()
@@ -111,7 +121,8 @@ pub fn format_app_sig(modules: Vec<StebeModule>) -> str {
             for s in f.states {
                 let skind = if s.is_route { "route" } else { "state" }
                 let param = if s.param_ty.is_empty() { "" } else { "(${s.param_name}: ${s.param_ty})" }
-                lines.push("$skind $fq.${s.name.text}$param @ $fp:${s.name.span.line}")
+                let aft = if s.after_ms > 0 { " after=${s.after_ms}ms->${s.after_target.text}" } else { "" }
+                lines.push("$skind $fq.${s.name.text}$param$aft @ $fp:${s.name.span.line}")
             }
             for act in f.actions {
                 let akind = if act.is_event { "event" } else { "action" }
@@ -151,7 +162,7 @@ pub fn format_app_sig(modules: Vec<StebeModule>) -> str {
                 needs_s = " needs={${std.text.join(ns, ",")}}"
             }
             let envs = Vec.new<str>()
-            for pb in a.provides { envs.push(pb.env_name.text.clone()) }
+            for pb in a.provides { envs.push(pb.world_name()) }
             let prov_s = if envs.is_empty() { "" } else { " provides=[${std.text.join(envs, ",")}]" }
             lines.push("app $mn.${a.name.text} model=${a.model_type.text}$needs_s$prov_s @ $fp:${a.name.span.line}")
         }

@@ -1,0 +1,253 @@
+namespace stebe
+
+// Tier 3 motion tokens with mandatory Reduce Motion fallbacks, plus flow-level
+// `with motion.<name>` resolution and `after <ms>ms -> become <target>;` validation/emission.
+// Motion tokens never enter FlowIR or FlowMachine: deleting `with motion.<name>` leaves
+// the state machine byte-for-byte identical (strict Tier 1/2 vs Tier 3 non-interference).
+
+pub struct MotionCurve {
+    kind: str, // "spring" | "snappy" | "easeOut" | "fade" | "instant"
+    param1: str,
+    param2: str,
+    span: SourceSpan,
+}
+
+pub struct MotionDecl {
+    exported: bool,
+    name: Token,
+    primary: MotionCurve,
+    reduced: MotionCurve,
+}
+
+priv fn parse_decimal_val(raw: str) -> Option<f64> {
+    if raw.is_empty() { return .None }
+    let int_part: f64 = 0.0
+    let frac_part: f64 = 0.0
+    let frac_scale: f64 = 0.1
+    let seen_dot = false
+    let i = 0u64
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if c == 46 {
+            if seen_dot { return .None }
+            seen_dot = true
+        } else if c >= 48 && c <= 57 {
+            let d: f64 = (c - 48).to_f64()
+            if !seen_dot {
+                let ten: f64 = 10.0
+                int_part = int_part * ten + d
+            } else {
+                let tenth: f64 = 0.1
+                frac_part += d * frac_scale
+                frac_scale *= tenth
+            }
+        } else {
+            return .None
+        }
+        i += 1
+    }
+    .Some(int_part + frac_part)
+}
+
+priv fn Parser.parse_motion_number(mut p: Parser, label: str, max_val: f64) -> str fails { Problem } {
+    let neg = p.eat("-")
+    let tok = p.at()
+    if tok.kind != TokenKind.Number {
+        fail err_fix(tok.span, "E_MOTION_INVALID",
+            "motion $label expects a positive number, got '${tok.text}'",
+            "provide a positive numeric value such as 0.25 or 0.35")
+    }
+    p.pos += 1
+    if neg {
+        fail err_fix(tok.span, "E_MOTION_INVALID",
+            "motion $label '-${tok.text}' cannot be negative",
+            "provide a strictly positive value (> 0 and <= $max_val)")
+    }
+    let .Some(val) = parse_decimal_val(tok.text) else {
+        fail err_fix(tok.span, "E_MOTION_INVALID",
+            "invalid numeric value '${tok.text}' for motion $label",
+            "provide a positive decimal number such as 0.25")
+    }
+    if val <= 0.0 || val > max_val {
+        fail err_fix(tok.span, "E_MOTION_INVALID",
+            "motion $label '${tok.text}' must be > 0 and <= $max_val",
+            "choose a physically sensible positive value (e.g. response 0.35, damping 0.82, duration 0.25)")
+    }
+    move tok.text
+}
+
+priv fn Parser.parse_motion_curve(mut p: Parser) -> MotionCurve fails { Problem } {
+    let kw = p.expect_ident()?
+    if kw.text == "instant" {
+        if p.at().text == "(" {
+            fail err_fix(kw.span, "E_MOTION_INVALID",
+                "'instant' motion curve takes no arguments",
+                "write `instant` without parentheses")
+        }
+        return MotionCurve { kind: "instant", param1: "", param2: "", span: kw.span }
+    }
+    if kw.text == "spring" {
+        p.expect("(")?
+        p.expect("response")?
+        p.expect(":")?
+        let resp = p.parse_motion_number("spring response", 10.0)?
+        p.expect(",")?
+        p.expect("damping")?
+        p.expect(":")?
+        let damp = p.parse_motion_number("spring damping", 2.0)?
+        p.expect(")")?
+        return MotionCurve { kind: "spring", param1: move resp, param2: move damp, span: kw.span }
+    }
+    if kw.text == "snappy" || kw.text == "easeOut" || kw.text == "fade" {
+        p.expect("(")?
+        let dur = p.parse_motion_number("${kw.text} duration", 10.0)?
+        p.expect(")")?
+        return MotionCurve { kind: kw.text, param1: move dur, param2: "", span: kw.span }
+    }
+    fail err_fix(kw.span, "E_MOTION_INVALID",
+        "unknown motion curve '${kw.text}'",
+        "use `spring(response: <num>, damping: <num>)`, `snappy(<num>)`, `easeOut(<num>)`, `fade(<num>)`, or `instant`")
+}
+
+pub fn Parser.parse_motion(mut p: Parser, exported: bool) -> MotionDecl fails { Problem } {
+    let name = p.expect_ident()?
+    let primary = p.parse_motion_curve()?
+    if !p.eat("reduced") {
+        fail err_fix(name.span, "E_MOTION_MISSING_REDUCED",
+            "motion '${name.text}' must declare a mandatory Reduce Motion fallback ('reduced: <curve>')",
+            "add `reduced: fade(0.18)` or `reduced: instant` before `;`")
+    }
+    p.expect(":")?
+    let reduced = p.parse_motion_curve()?
+    p.expect_semi()?
+    MotionDecl { exported, name: move name, primary: move primary, reduced: move reduced }
+}
+
+pub fn format_motion_curve(c: MotionCurve) -> str {
+    if c.kind == "spring" { return "spring(response: ${c.param1}, damping: ${c.param2})" }
+    if c.kind == "instant" { return "instant" }
+    "${c.kind}(${c.param1})"
+}
+
+pub fn fmt_motion(mut w: FmtWriter, mt: MotionDecl) {
+    w.flush_comments_to(mt.name.span.line, 0)
+    let ex = if mt.exported { "export " } else { "" }
+    w.out.push("${ex}motion ${mt.name.text} ${format_motion_curve(mt.primary)} reduced: ${format_motion_curve(mt.reduced)};\n")
+}
+
+priv fn swift_motion_curve(c: MotionCurve) -> str {
+    if c.kind == "spring" { return "Animation.spring(response: ${c.param1}, dampingFraction: ${c.param2})" }
+    if c.kind == "snappy" { return "Animation.snappy(duration: ${c.param1})" }
+    if c.kind == "easeOut" { return "Animation.easeOut(duration: ${c.param1})" }
+    if c.kind == "fade" { return "Animation.easeInOut(duration: ${c.param1})" }
+    "nil"
+}
+
+pub fn emit_motions_swift(m: StebeModule, all_modules: Vec<StebeModule>, mut out: str) {
+    if m.motions.is_empty() { return }
+    let is_first = true
+    for om in all_modules {
+        if !om.motions.is_empty() {
+            is_first = om.name.text == m.name.text
+            break
+        }
+    }
+    if is_first {
+        out.push("public enum StebeMotion {\n")
+    } else {
+        out.push("public extension StebeMotion {\n")
+    }
+    for mt in m.motions {
+        let vis = if mt.exported { "public " } else { "internal " }
+        let p_sw = swift_motion_curve(mt.primary)
+        let r_sw = swift_motion_curve(mt.reduced)
+        let expr = if p_sw == "nil" && r_sw == "nil" { "nil" } else { "reduceMotion ? $r_sw : $p_sw" }
+        out.push("    ${vis}static func ${swift_ident(mt.name.text)}(reduceMotion: Bool) -> Animation? {\n")
+        out.push("        $expr\n")
+        out.push("    }\n")
+    }
+    out.push("}\n\n")
+}
+
+pub fn register_module_motions(
+    m: StebeModule,
+    mname: str,
+    mut kinds: Map<str, str>,
+    mut exported: Set<str>,
+) fails { Problem } {
+    for mt in m.motions {
+        if mt.exported { check_descriptive_name(mt.name, "motion")? }
+        let key = "$mname.${mt.name.text}"
+        if kinds.contains(key) { fail err(mt.name.span, "E_DUP_SYM", "duplicate symbol '$key'") }
+        kinds.insert(key.clone(), "motion")
+        if mt.exported { let _ = exported.insert(move key) }
+    }
+}
+
+pub fn check_flow_after_timers(
+    f: FlowDecl,
+    state_payloads: Map<str, str>,
+    route_set: Set<str>,
+    mut adj: Map<str, Vec<str>>,
+) fails { Problem } {
+    for s in f.states {
+        if s.after_ms == 0 { continue }
+        if s.is_route {
+            fail err_fix(s.after_target.span, "E_AFTER_TARGET",
+                "route '${s.name.text}' in flow '${f.name.text}' cannot declare an 'after' timer",
+                "declare 'after' timers on root 'state' declarations, not pushed 'route's")
+        }
+        if s.is_terminal {
+            fail err_fix(s.after_target.span, "E_AFTER_TARGET",
+                "terminal state '${s.name.text}' in flow '${f.name.text}' cannot declare an 'after' timer",
+                "remove 'terminal' or remove the 'after' timer on '${s.name.text}'")
+        }
+        let .Some(want_payload) = state_payloads.lookup(s.after_target.text) else {
+            fail err_fix(s.after_target.span, "E_AFTER_TARGET",
+                "after timer on state '${s.name.text}' in flow '${f.name.text}' targets unknown state '${s.after_target.text}'",
+                "declare root state '${s.after_target.text}' in flow '${f.name.text}'")
+        }
+        if route_set.contains(s.after_target.text) {
+            fail err_fix(s.after_target.span, "E_AFTER_TARGET",
+                "after timer on state '${s.name.text}' in flow '${f.name.text}' cannot target route '${s.after_target.text}'",
+                "target a root 'state' in `after ... -> become <state>;`")
+        }
+        if !want_payload.is_empty() {
+            fail err_fix(s.after_target.span, "E_AFTER_TARGET",
+                "after timer on state '${s.name.text}' cannot target parameterized state '${s.after_target.text}($want_payload)' without a payload",
+                "target a parameterless root 'state' in `after ... -> become <state>;`")
+        }
+        if adj.lookup(s.name.text) is .Some(list) {
+            list.push(s.after_target.text.clone())
+            adj.insert(s.name.text.clone(), move list)
+        }
+    }
+}
+
+pub fn check_action_motion(act: ActionDecl, m: StebeModule, idx: SymbolIndex) fails { Problem } {
+    let .Some(mtok) = act.motion_token else { return }
+    let resolved = resolve_visible_symbol(idx, m, mtok.text, "motion", mtok.span)?
+    if resolved.is_none() {
+        fail err_fix(mtok.span, "E_UNKNOWN_MOTION",
+            "action '${act.name.text}' references unknown motion token 'motion.${mtok.text}'",
+            "declare `export motion ${mtok.text} ... reduced: ...;` and import its module")
+    }
+}
+
+pub fn emit_machine_after_timeouts(ir: FlowIR, mut out: str) {
+    let has_routes = ir.has_routes()
+    let has_modals = ir.has_modals()
+    for p in ir.phases {
+        if p.after_ms == 0 { continue }
+        let guards = Vec.new<str>()
+        if has_modals { guards.push("activeModal == nil") }
+        if has_routes { guards.push("path.isEmpty") }
+        guards.push("case .${swift_ident(p.name)} = phase")
+        out.push("    @discardableResult public mutating func timeout_${p.name}() -> Bool {\n")
+        out.push("        guard ${std.text.join(guards, ", ")} else { return false }\n")
+        if has_modals { out.push("        dismissingModal = nil\n") }
+        out.push("        activeTicket = nil\n")
+        out.push("        phase = .${swift_ident(p.after_target)}\n")
+        out.push("        return true\n    }\n")
+    }
+}

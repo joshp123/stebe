@@ -79,7 +79,7 @@ export component AlertChannelRow(channel: AlertChannel, onToggle: effect(String)
             .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
-                    .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                    .strokeBorder(color.borderSubtle, lineWidth: 1);
             }
         }
         .buttonStyle(.plain);
@@ -114,8 +114,7 @@ export component CalendarSyncCard(
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
     .overlay {
-        RoundedRectangle(cornerRadius: radius.card, style: .continuous)
-            .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+        RoundedRectangle(cornerRadius: radius.card, style: .continuous).strokeBorder(color.borderSubtle, lineWidth: 1);
     }
 }
 
@@ -141,7 +140,7 @@ export component FlightyProBanner(onOpenPro: effect()) requires {
             .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: radius.card, style: .continuous)
-                    .strokeBorder(color.proGold, lineWidth: raw(1));
+                    .strokeBorder(color.proGold, lineWidth: 1);
             }
         }
         .buttonStyle(.plain);

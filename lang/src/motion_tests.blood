@@ -1,0 +1,252 @@
+namespace stebe
+
+// Milestone 1B-Motion tests:
+// 1. First-class `motion` tokens with mandatory `reduced:` fallback, formatting, Swift & app.sig emission
+// 2. Declarative `with motion.<name>` on become/push/pop/popToRoot/present/stay + strict non-interference
+// 3. State-owned auto-cancelling `after <ms>ms -> become <target>;` in FlowIR, model checker, machine, view & journeys
+
+test "m1b: motion tokens parsing, formatting, Swift StebeMotion emission, sig indexing, and error codes" {
+    let msrc = r#"module MotionTokens;
+export motion cardSpring spring(response: 0.35, damping: 0.82) reduced: fade(0.18);
+export motion quickSnap snappy(0.25) reduced: instant;
+export motion gentleOut easeOut(0.3) reduced: fade(0.15);
+motion privateInstant instant reduced: instant;
+"#
+    let fmt1 = format_stebe_source("MotionTokens.stebe", msrc)?
+    let fmt2 = format_stebe_source("MotionTokens.stebe", fmt1)?
+    assert fmt1 == fmt2
+    assert fmt1.contains("export motion cardSpring spring(response: 0.35, damping: 0.82) reduced: fade(0.18);")
+    assert fmt1.contains("export motion quickSnap snappy(0.25) reduced: instant;")
+
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("MotionTokens.stebe", fmt1)?)
+    let proj = compile_modules(move mods)?
+
+    let sw = emit_module_swift(proj.modules[1], proj.modules, "base")
+    assert sw.contains("public enum StebeMotion {")
+    assert sw.contains("public static func cardSpring(reduceMotion: Bool) -> Animation?")
+    assert sw.contains("reduceMotion ? Animation.easeInOut(duration: 0.18) : Animation.spring(response: 0.35, dampingFraction: 0.82)")
+    assert sw.contains("public static func quickSnap(reduceMotion: Bool) -> Animation?")
+    assert sw.contains("reduceMotion ? nil : Animation.snappy(duration: 0.25)")
+    assert sw.contains("reduceMotion ? Animation.easeInOut(duration: 0.15) : Animation.easeOut(duration: 0.3)")
+    assert sw.contains("internal static func privateInstant(reduceMotion: Bool) -> Animation?")
+    assert !sw.contains("completion:")
+
+    let sig = format_app_sig(proj.modules)
+    assert sig.contains("motion MotionTokens.cardSpring spring(response: 0.35, damping: 0.82) reduced=fade(0.18)")
+    assert sig.contains("motion MotionTokens.quickSnap snappy(0.25) reduced=instant")
+
+    // Multi-module motions emit `public extension StebeMotion` for the second module (no redeclaration).
+    let mods2 = Vec.new<StebeModule>()
+    mods2.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods2.push(parse_module("MotionTokens.stebe", fmt1)?)
+    mods2.push(parse_module("ExtraMotion.stebe", "module ExtraMotion;\nexport motion extraFade fade(0.2) reduced: instant;\n")?)
+    let proj2 = compile_modules(move mods2)?
+    let sw2 = emit_module_swift(proj2.modules[2], proj2.modules, "base")
+    assert sw2.contains("public extension StebeMotion {")
+    assert sw2.contains("public static func extraFade(reduceMotion: Bool) -> Animation?")
+
+    // Negative: missing `reduced:` -> E_MOTION_MISSING_REDUCED
+    let err_no_red = try {
+        let _ = parse_module("BadRed.stebe", "module BadRed;\nexport motion cardSpring spring(response: 0.35, damping: 0.82);\n")?
+        ""
+    } catch { Problem { code, .. } => code }
+    assert err_no_red == "E_MOTION_MISSING_REDUCED"
+
+    // Negative: invalid / negative / zero durations & damping -> E_MOTION_INVALID
+    let bad_cases = [
+        "module B1;\nexport motion mNeg snappy(-0.2) reduced: instant;\n",
+        "module B2;\nexport motion mZero fade(0) reduced: instant;\n",
+        "module B3;\nexport motion mResp spring(response: 0, damping: 0.8) reduced: instant;\n",
+        "module B4;\nexport motion mDamp spring(response: 0.3, damping: 2.5) reduced: instant;\n",
+        "module B5;\nexport motion mBadCurve bounce(0.2) reduced: instant;\n",
+        "module B6;\nexport motion mInstArg instant(0.1) reduced: instant;\n",
+    ]
+    for bc in bad_cases {
+        let code = try { let _ = parse_module("Bad.stebe", bc)?; "" } catch { Problem { code, .. } => code }
+        assert code == "E_MOTION_INVALID"
+    }
+}
+
+priv fn make_motion_flow_src(with_motion: bool) -> str {
+    let ms = if with_motion { " with motion.cardSpring" } else { "" }
+    let mq = if with_motion { " with motion.quickSnap" } else { "" }
+    let s = "module MotionFlow;\nimport DesignSystem;\nimport MotionLib;\n"
+    s.push("export copy MCopy { go = \"Go\"; toggle = \"Toggle\"; back = \"Back\"; root = \"Root\"; open = \"Open\"; done = \"Done\"; }\n")
+    s.push("export sheet MiniSheet { Button(MCopy.done, action: dismiss).role(primaryCta); }\n")
+    s.push("export flow AnimatedFlow(store: DemoStore) navigation: stack {\n")
+    s.push("    state home;\n    state alt;\n    route detail(id: String) sample: store.sampleId;\n")
+    s.push("    action toggleComplete(id: String) from home { emit store.toggleComplete(id: id), stay$mq; }\n")
+    s.push("    action goAlt from home { become alt$ms; }\n")
+    s.push("    action backHome from alt { become home$mq; }\n")
+    s.push("    action openDetail(id: String) from home { push detail(id: id)$ms; }\n")
+    s.push("    action stepBack from detail { pop$mq; }\n")
+    s.push("    action jumpRoot from detail { popToRoot$ms; }\n")
+    s.push("    action openMini from home { present MiniSheet()$ms; }\n")
+    s.push("    view home {\n        VStack {\n")
+    s.push("            Button(MCopy.toggle, action: toggleComplete(store.sampleId)).role(primaryCta);\n")
+    s.push("            Button(MCopy.go, action: goAlt).role(peerChoice);\n")
+    s.push("            Button(MCopy.open, action: openDetail(store.sampleId)).role(peerChoice);\n")
+    s.push("            Button(MCopy.done, action: openMini).role(peerChoice);\n        }\n    }\n")
+    s.push("    view alt { Button(MCopy.back, action: backHome).role(primaryCta); }\n")
+    s.push("    view detail {\n        VStack {\n")
+    s.push("            Button(MCopy.back, action: stepBack).role(primaryCta);\n")
+    s.push("            Button(MCopy.root, action: jumpRoot).role(peerChoice);\n        }\n    }\n}\n")
+    move s
+}
+
+test "m1b: with motion.<name> on all flow transitions, E_UNKNOWN_MOTION, and strict non-interference" {
+    let mtoks = r#"module MotionLib;
+export motion cardSpring spring(response: 0.35, damping: 0.82) reduced: fade(0.18);
+export motion quickSnap snappy(0.25) reduced: instant;
+motion hiddenSnap snappy(0.2) reduced: instant;
+"#
+    let flow_with_motion = make_motion_flow_src(true)
+    let flow_no_motion = make_motion_flow_src(false)
+
+    let fmt1 = format_stebe_source("MotionFlow.stebe", flow_with_motion)?
+    let fmt2 = format_stebe_source("MotionFlow.stebe", fmt1)?
+    assert fmt1 == fmt2
+    assert fmt1.contains("emit store.toggleComplete(id: id), stay with motion.quickSnap;")
+    assert fmt1.contains("push detail(id) with motion.cardSpring;")
+
+    let m_with = Vec.new<StebeModule>()
+    m_with.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    m_with.push(parse_module("MotionLib.stebe", mtoks)?)
+    m_with.push(parse_module("MotionFlow.stebe", flow_with_motion)?)
+    let proj_with = compile_modules(move m_with)?
+
+    let m_without = Vec.new<StebeModule>()
+    m_without.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    m_without.push(parse_module("MotionLib.stebe", mtoks)?)
+    m_without.push(parse_module("MotionFlow.stebe", flow_no_motion)?)
+    let proj_without = compile_modules(move m_without)?
+
+    // Non-interference proof: deleting `with motion.<name>` produces byte-for-byte identical FlowMachines!
+    let mach_with = emit_all_flow_machines_swift(proj_with.modules, proj_with.flow_irs)
+    let mach_without = emit_all_flow_machines_swift(proj_without.modules, proj_without.flow_irs)
+    assert mach_with == mach_without
+
+    // SwiftUI flow emission: Reduce Motion env, withAnimation, atomic guard before emit, ZERO completion:
+    let flow_sw = emit_module_swift(proj_with.modules[2], proj_with.modules, "base")
+    let flow_sw_plain = emit_module_swift(proj_without.modules[2], proj_without.modules, "base")
+    assert flow_sw.contains("@Environment(\\.accessibilityReduceMotion) private var stebeReduceMotion")
+    assert !flow_sw_plain.contains("accessibilityReduceMotion")
+    assert flow_sw.contains("private func trigger_toggleComplete(_ id: String) { withAnimation(StebeMotion.quickSnap(reduceMotion: stebeReduceMotion)) { guard machine.toggleComplete() else { return }; store.toggleComplete(id: id) } }")
+    assert flow_sw.contains("private func trigger_openDetail(_ id: String) { withAnimation(StebeMotion.cardSpring(reduceMotion: stebeReduceMotion)) { guard machine.openDetail(id) else { return }; } }")
+    assert !flow_sw.contains("completion:")
+
+    // Negative: E_UNKNOWN_MOTION & E_PRIVATE_SYMBOL
+    let unk_motion = "module BadMot;\nimport DesignSystem;\nimport MotionLib;\nexport copy BCopy { go = \"Go\"; }\nexport flow BadMotFlow { state home; action go from home { stay with motion.doesNotExist; } view home { Button(BCopy.go, action: go).role(primaryCta); } }\n"
+    assert compile_error([
+        ("DesignSystem.stebe", base_design_module()),
+        ("MotionLib.stebe", mtoks.clone()),
+        ("BadMot.stebe", unk_motion),
+    ]).contains("E_UNKNOWN_MOTION")
+
+    let priv_motion = "module PrivMot;\nimport DesignSystem;\nimport MotionLib;\nexport copy BCopy { go = \"Go\"; }\nexport flow PrivMotFlow { state home; action go from home { stay with motion.hiddenSnap; } view home { Button(BCopy.go, action: go).role(primaryCta); } }\n"
+    assert compile_error([
+        ("DesignSystem.stebe", base_design_module()),
+        ("MotionLib.stebe", mtoks),
+        ("PrivMot.stebe", priv_motion),
+    ]).contains("E_PRIVATE_SYMBOL")
+}
+
+test "m1b: state-owned after timers in FlowIR, model checker, FlowMachine, SwiftUI .task, journeys, and error codes" {
+    let after_src = r#"module AfterMod;
+import DesignSystem;
+export copy ACopy { save = "Save"; saved = "Saved!"; open = "Open"; done = "Done"; }
+export sheet NoteSheet { Button(ACopy.done, action: dismiss).role(primaryCta); }
+export flow BannerFlow navigation: stack {
+    state overview;
+    state savedBanner after 1200ms -> become overview;
+    route detail;
+
+    action saveNow from overview { become savedBanner; }
+    action openDetail from overview { push detail; }
+    action openNote from overview { present NoteSheet(); }
+
+    view overview {
+        VStack {
+            Button(ACopy.save, action: saveNow).role(primaryCta);
+            Button(ACopy.open, action: openDetail).role(peerChoice);
+            Button(ACopy.done, action: openNote).role(peerChoice);
+        }
+    }
+    view savedBanner { Text(ACopy.saved).role(pageTitle); }
+    view detail { Text(ACopy.open).role(pageTitle); }
+}
+app BannerApp {
+    root -> BannerFlow();
+    provide live {}
+    provide preview {}
+    journey saveAndAutoDismiss using preview {
+        tap saveNow;
+        capture bannerShown;
+        timeout savedBanner;
+        capture backAtOverview;
+    }
+}
+"#
+    let fmt1 = format_stebe_source("AfterMod.stebe", after_src)?
+    let fmt2 = format_stebe_source("AfterMod.stebe", fmt1)?
+    assert fmt1 == fmt2
+    assert fmt1.contains("state savedBanner after 1200ms -> become overview;")
+    assert fmt1.contains("timeout savedBanner;")
+
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("AfterMod.stebe", fmt1)?)
+    let proj = compile_modules(move mods)?
+
+    // FlowMachine timeout_<state> guard + activeTicket invalidation
+    let mach_sw = emit_all_flow_machines_swift(proj.modules, proj.flow_irs)
+    assert mach_sw.contains("@discardableResult public mutating func timeout_savedBanner() -> Bool")
+    assert mach_sw.contains("guard activeModal == nil, path.isEmpty, case .savedBanner = phase else { return false }")
+    assert mach_sw.contains("activeTicket = nil\n        phase = .overview")
+
+    // SwiftUI .task(id: machine) auto-cancellation across phase, route, and modal changes
+    let flow_sw = emit_module_swift(proj.modules[1], proj.modules, "base")
+    assert flow_sw.contains(".task(id: machine) {")
+    assert flow_sw.contains("guard machine.activeModal == nil else { return }")
+    assert flow_sw.contains("guard machine.path.isEmpty else { return }")
+    assert flow_sw.contains("if case .savedBanner = machine.phase {")
+    assert flow_sw.contains("try? await Task.sleep(for: .milliseconds(1200))")
+    assert flow_sw.contains("guard !Task.isCancelled else { return }")
+    assert flow_sw.contains("_ = machine.timeout_savedBanner()")
+
+    // Journey runner + 500-step bisimulation include timeout_savedBanner()
+    let jrun = emit_journey_runner_swift(proj.modules[1].apps[0], proj.modules[1], proj.modules, proj.flow_irs)
+    assert jrun.contains("precondition(m_0.timeout_savedBanner(), \"journey saveAndAutoDismiss: timeout savedBanner failed\")")
+    assert jrun.contains("let gotOk = machine.timeout_savedBanner()")
+    assert jrun.contains("refPhase == \"savedBanner\"")
+
+    // app.sig records after timer
+    assert format_app_sig(proj.modules).contains("state AfterMod.BannerFlow.savedBanner after=1200ms->overview")
+
+    // Negative: E_AFTER_DURATION (0ms, negative, non-ms)
+    let bad_durs = [
+        "module Z;\nflow F { state a; state b after 0ms -> become a; view a { Text(x); } view b { Text(x); } }\n",
+        "module N;\nflow F { state a; state b after -100ms -> become a; view a { Text(x); } view b { Text(x); } }\n",
+        "module U;\nflow F { state a; state b after 2s -> become a; view a { Text(x); } view b { Text(x); } }\n",
+    ]
+    for bd in bad_durs {
+        assert (try { let _ = parse_module("D.stebe", bd)?; "" } catch { Problem { code, .. } => code }) == "E_AFTER_DURATION"
+    }
+
+    // Negative: E_AFTER_TARGET (unknown target, route target)
+    let bad_unk = "module BadUnkT;\nimport DesignSystem;\nexport copy XCopy { a = \"A\"; b = \"B\"; }\nexport flow BadUnkFlow { state home; state banner after 500ms -> become ghost; action go from home { become banner; } view home { Button(XCopy.a, action: go).role(primaryCta); } view banner { Text(XCopy.b).role(pageTitle); } }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadUnkT.stebe", bad_unk)]).contains("E_AFTER_TARGET")
+
+    let bad_route = "module BadRouteT;\nimport DesignSystem;\nexport copy XCopy { a = \"A\"; b = \"B\"; }\nexport flow BadRouteFlow navigation: stack { state home; state banner after 500ms -> become detail; route detail; action go from home { become banner; } action openD from home { push detail; } view home { VStack { Button(XCopy.a, action: go).role(primaryCta); Button(XCopy.b, action: openD).role(peerChoice); } } view banner { Text(XCopy.b).role(pageTitle); } view detail { Text(XCopy.a).role(pageTitle); } }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadRouteT.stebe", bad_route)]).contains("E_AFTER_TARGET")
+
+    // Negative: self-looping `after` still fails E_DEADLOCK_STATE in model checker
+    let self_loop = "module LoopAfter;\nimport DesignSystem;\nexport copy XCopy { a = \"A\"; b = \"B\"; }\nexport flow LoopFlow { state home; state stuck after 500ms -> become stuck; action go from home { become stuck; } view home { Button(XCopy.a, action: go).role(primaryCta); } view stuck { Text(XCopy.b).role(pageTitle); } }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("LoopAfter.stebe", self_loop)]).contains("E_DEADLOCK_STATE")
+
+    // Negative: illegal journey `timeout` from wrong state fails E_JOURNEY_ILLEGAL
+    let bad_j = "module BadAfterJ;\nimport DesignSystem;\nexport copy XCopy { a = \"A\"; b = \"B\"; }\nexport flow BadJFlow { state home; state banner after 500ms -> become home; action go from home { become banner; } view home { Button(XCopy.a, action: go).role(primaryCta); } view banner { Text(XCopy.b).role(pageTitle); } }\napp BadJApp { root -> BadJFlow(); provide live {} provide preview {} journey wrongStateTimeout using preview { timeout banner; } }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadAfterJ.stebe", bad_j)]).contains("E_JOURNEY_ILLEGAL")
+}

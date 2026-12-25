@@ -71,16 +71,17 @@ export flow SyncUpsMainFlow(store: SyncUpsStore) navigation: stack {
     action openMeeting(meetingRef: SyncUpMeetingRef) from detail { push transcript(meetingRef); }
     action requestDelete(syncUpId: String) from detail { present alert deleteConfirm(syncUpId); }
     action startMeeting(syncUpId: String) from detail { push recording(syncUpId); }
-    event showSpeechDenied from detail { present alert speechDenied; }
-    event showSpeechRestricted from detail { present alert speechRestricted; }
+    event showSpeechDenied from detail whenIdle { present alert speechDenied; }
+    event showSpeechRestricted from detail whenIdle { present alert speechRestricted; }
     action finishLastSpeaker(syncUpId: String) from recording { present alert endMeetingSaveOnly(syncUpId); }
     action requestEndMeeting(syncUpId: String) from recording { present alert endMeeting(syncUpId); }
-    event reportSpeechFailure from recording { present alert speechFailed; }
+    event reportSpeechFailure from recording whenIdle { present alert speechFailed; }
 
     view list {
         when(store.hasLoadError) {
             SyncUpsLoadErrorView(
                 errorMessage: store.loadErrorMessage,
+                onRetry: reloadSyncUps,
                 onLoadSampleData: loadSampleData,
                 onAddSyncUp: openNewSyncUp,
             );
@@ -117,6 +118,7 @@ export flow SyncUpsMainFlow(store: SyncUpsStore) navigation: stack {
     view listLoadError {
         SyncUpsLoadErrorView(
             errorMessage: store.loadErrorMessage,
+            onRetry: reloadSyncUps,
             onLoadSampleData: loadSampleData,
             onAddSyncUp: openNewSyncUp,
         );

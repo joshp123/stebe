@@ -1,6 +1,14 @@
 namespace stebe
 
-pub fn check_single_app(app: AppDecl, m: StebeModule, modules: Vec<StebeModule>, idx: SymbolIndex) fails { Problem } {
+// App-level validation backed by typed FlowIR and product-state journey verification.
+
+pub fn check_single_app(
+    app: AppDecl,
+    m: StebeModule,
+    modules: Vec<StebeModule>,
+    idx: SymbolIndex,
+    flow_irs: Vec<FlowIR>,
+) fails { Problem } {
     if app.tabs.is_empty() && app.root_flow.is_none() {
         fail err(app.name.span, "E_APP", "app '${app.name.text}' must declare either 'root -> Flow' or at least one 'tab'")
     }
@@ -29,10 +37,10 @@ pub fn check_single_app(app: AppDecl, m: StebeModule, modules: Vec<StebeModule>,
             fail err(sh.flow_ref.span, "E_FLOW_REF", "sheet '${sh.name.text}' references unknown flow or sheet '${sh.flow_ref.text}'")
         }
     }
-    check_app_services(app, m, idx)?
+    check_app_services(app, m, modules, idx)?
     let world_names = Set.new<str>()
     for pb in app.provides {
-        let _ = world_names.insert(pb.env_name.text.clone())
+        let _ = world_names.insert(pb.world_name())
     }
     for j in app.journeys {
         let .Some(qflow) = tab_flows.lookup(j.start_tab.text) else {
@@ -44,153 +52,169 @@ pub fn check_single_app(app: AppDecl, m: StebeModule, modules: Vec<StebeModule>,
         if j.steps.is_empty() {
             fail err(j.name.span, "E_JOURNEY", "journey '${j.name.text}' has no steps")
         }
-        if find_flow_decl(modules, qflow) is .Some(fdecl) {
-            verify_journey_steps(j, fdecl, tab_flows, modules)?
+        if find_flow_ir(flow_irs, qflow) is .Some(fir) {
+            verify_journey_with_flow_ir(j, fir, tab_flows, flow_irs)?
         }
     }
 }
 
-priv fn find_flow_decl(modules: Vec<StebeModule>, qualified: str) -> Option<FlowDecl> {
-    for m in modules {
-        for f in m.flows {
-            if "${m.name.text}.${f.name.text}" == qualified { return .Some(f.clone()) }
-        }
-    }
-    .None
+priv fn vec_has_str(items: Vec<str>, target: str) -> bool {
+    for x in items { if x == target { return true } }
+    false
 }
 
-priv fn verify_journey_steps(j: JourneyDecl, start_flow: FlowDecl, tab_flows: Map<str, str>, modules: Vec<StebeModule>) fails { Problem } {
-    let cur_flow = start_flow.clone()
-    let cur = cur_flow.states[0].name.text.clone()
-    let nav_stack = Vec.new<str>()
+// Product-state journey verifier backed by FlowIR (fixes Bug 3: real modal & nav tracking).
+pub fn verify_journey_with_flow_ir(
+    j: JourneyDecl,
+    start_ir: FlowIR,
+    tab_flows: Map<str, str>,
+    all_irs: Vec<FlowIR>,
+) fails { Problem } {
+    let cur_ir = start_ir.clone()
+    let phase = cur_ir.initial_phase.clone()
+    let nav = Vec.new<str>()
+    let active_modal = ""
+    let pending_req = ""
+
     for st in j.steps {
+        let cur_scr = if !nav.is_empty() { nav[nav.len() - 1].clone() } else { phase.clone() }
         if st.kind.text == "tab" {
             let .Some(qflow) = tab_flows.lookup(st.target) else {
                 fail err(st.kind.span, "E_JOURNEY_STEP", "journey '${j.name.text}' switches to unknown tab '${st.target}'")
             }
-            if find_flow_decl(modules, qflow) is .Some(nf) {
-                cur_flow = nf
-                cur = cur_flow.states[0].name.text.clone()
-                nav_stack = Vec.new<str>()
+            let .Some(nf) = find_flow_ir(all_irs, qflow) else {
+                fail err(st.kind.span, "E_JOURNEY_STEP", "journey '${j.name.text}' tab '${st.target}' has no FlowIR")
             }
+            cur_ir = move nf
+            phase = cur_ir.initial_phase.clone()
+            nav = Vec.new<str>()
+            active_modal = ""
+            pending_req = ""
         } else if st.kind.text == "pop" {
-            if !nav_stack.is_empty() {
-                let prev = try { nav_stack.pop()? } catch { std.NotFound { .. } => cur.clone() }
-                cur = move prev
+            if !active_modal.is_empty() {
+                fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
+                    "journey '${j.name.text}' cannot 'pop' while modal '$active_modal' is active; dismiss it first")
             }
+            if nav.is_empty() {
+                fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
+                    "journey '${j.name.text}' cannot 'pop' on empty navigation stack in state '$phase'")
+            }
+            nav = drop_last_str(nav)
+            pending_req = ""
         } else if st.kind.text == "dismiss" {
-            continue
-        } else if st.kind.text == "tap" {
-            let matched = false
-            for act in cur_flow.actions {
-                if act.name.text != st.target { continue }
-                matched = true
-                if act.is_event {
-                    fail err(st.kind.span, "E_JOURNEY_TAP_EVENT",
-                        "journey '${j.name.text}' cannot 'tap' external event '${st.target}' (no UI control triggers it; use 'emit ${st.target}')")
-                }
-                let legal = for fs in act.from_states { if fs.text == cur { break true } } else { false }
-                if !legal {
-                    fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
-                        "journey '${j.name.text}' taps '${st.target}' in state '$cur', where it is illegal")
-                }
-                if act.nav_op == "push" {
-                    nav_stack.push(cur.clone())
-                    cur = act.target_state.text.clone()
-                } else if act.nav_op == "pop" {
-                    if !nav_stack.is_empty() {
-                        let prev = try { nav_stack.pop()? } catch { std.NotFound { .. } => cur.clone() }
-                        cur = move prev
-                    }
-                } else if act.nav_op == "popToRoot" {
-                    if !nav_stack.is_empty() { cur = nav_stack[0].clone() }
-                    nav_stack = Vec.new<str>()
-                } else if act.present_sheet.is_none() && act.present_alert.is_none() {
-                    cur = act.target_state.text.clone()
-                }
-                break
+            if active_modal.is_empty() {
+                fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
+                    "journey '${j.name.text}' calls 'dismiss' in state '$cur_scr' when no sheet, alert, or dialog is active")
             }
-            if !matched {
-                for req in cur_flow.requests {
-                    if req.name.text != st.target { continue }
-                    matched = true
-                    let legal = for fs in req.from_states { if fs.text == cur { break true } } else { false }
-                    if !legal {
-                        fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
-                            "journey '${j.name.text}' starts request '${st.target}' in state '$cur', where it is illegal")
-                    }
-                    cur = req.pending_state.text.clone()
-                    break
-                }
+            active_modal = ""
+            pending_req = ""
+        } else if st.kind.text == "tap" || st.kind.text == "emit" {
+            let want_event = st.kind.text == "emit"
+            if !active_modal.is_empty() {
+                fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
+                    "journey '${j.name.text}' cannot ${st.kind.text} '${st.target}' while modal '$active_modal' is active; dismiss it first")
             }
-            if !matched {
-                fail err(st.kind.span, "E_JOURNEY_STEP",
-                    "journey '${j.name.text}' taps unknown action '${st.target}' on flow '${cur_flow.name.text}'")
-            }
-        } else if st.kind.text == "emit" {
-            let matched = false
-            for act in cur_flow.actions {
-                if act.name.text != st.target { continue }
-                matched = true
-                if !act.is_event {
+            if cur_ir.find_transition(st.target) is .Some(tr) {
+                if want_event && !tr.is_event {
                     fail err(st.kind.span, "E_JOURNEY_EMIT_ACTION",
                         "journey '${j.name.text}' uses 'emit' on UI action '${st.target}'; use 'tap ${st.target}'")
                 }
-                let legal = for fs in act.from_states { if fs.text == cur { break true } } else { false }
-                if !legal {
+                if !want_event && tr.is_event {
+                    fail err(st.kind.span, "E_JOURNEY_TAP_EVENT",
+                        "journey '${j.name.text}' cannot 'tap' external event '${st.target}' (no UI control triggers it; use 'emit ${st.target}')")
+                }
+                if !vec_has_str(tr.from_states, cur_scr) {
                     fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
-                        "journey '${j.name.text}' emits event '${st.target}' in state '$cur', where it is illegal")
+                        "journey '${j.name.text}' invokes '${st.target}' in state '$cur_scr', where it is illegal")
                 }
-                if act.nav_op == "push" {
-                    nav_stack.push(cur.clone())
-                    cur = act.target_state.text.clone()
-                } else if act.nav_op == "pop" {
-                    if !nav_stack.is_empty() {
-                        let prev = try { nav_stack.pop()? } catch { std.NotFound { .. } => cur.clone() }
-                        cur = move prev
+                pending_req = ""
+                if tr.kind == "push" {
+                    nav.push(tr.target_state.clone())
+                } else if tr.kind == "pop" {
+                    if nav.is_empty() {
+                        fail err(st.kind.span, "E_JOURNEY_ILLEGAL", "journey '${j.name.text}' pops empty stack via '${st.target}'")
                     }
-                } else if act.nav_op == "popToRoot" {
-                    if !nav_stack.is_empty() { cur = nav_stack[0].clone() }
-                    nav_stack = Vec.new<str>()
-                } else if act.present_sheet.is_none() && act.present_alert.is_none() {
-                    cur = act.target_state.text.clone()
+                    nav = drop_last_str(nav)
+                } else if tr.kind == "popToRoot" {
+                    nav = Vec.new<str>()
+                } else if tr.kind == "stay" {
+                    // stay in current phase/nav
+                } else if tr.kind == "present_sheet" || tr.kind == "present_alert" || tr.kind == "present_dialog" {
+                    active_modal = tr.target_modal_case.clone()
+                } else {
+                    phase = tr.target_state.clone()
+                    nav = Vec.new<str>()
                 }
-                break
-            }
-            if !matched {
+            } else if !want_event && cur_ir.find_request(st.target) is .Some(rq) {
+                if !vec_has_str(rq.from_states, cur_scr) {
+                    fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
+                        "journey '${j.name.text}' starts request '${st.target}' in state '$cur_scr', where it is illegal")
+                }
+                phase = rq.pending_state.clone()
+                nav = Vec.new<str>()
+                pending_req = rq.name.clone()
+            } else {
+                let verb = if want_event { "emits unknown event" } else { "taps unknown action" }
                 fail err(st.kind.span, "E_JOURNEY_STEP",
-                    "journey '${j.name.text}' emits unknown event '${st.target}' on flow '${cur_flow.name.text}'")
+                    "journey '${j.name.text}' $verb '${st.target}' on flow '${cur_ir.name}'")
             }
         } else if st.kind.text == "reply" {
-            let matched = false
-            for req in cur_flow.requests {
-                if req.name.text != st.target { continue }
-                matched = true
-                if cur != req.pending_state.text {
-                    fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
-                        "journey '${j.name.text}' replies to '${st.target}' in state '$cur', expected pending state '${req.pending_state.text}'")
-                }
-                let arm_hit = for arm in req.arms {
-                    if arm.case_name.text == st.value {
-                        cur = arm.target_state.text.clone()
-                        break true
-                    }
-                } else { false }
-                if !arm_hit {
-                    fail err(st.kind.span, "E_JOURNEY_STEP",
-                        "journey '${j.name.text}' uses unknown outcome '${st.value}' for request '${st.target}'")
-                }
-                break
+            if !active_modal.is_empty() {
+                fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
+                    "journey '${j.name.text}' cannot reply to '${st.target}' while modal '$active_modal' is active")
             }
-            if !matched {
+            let .Some(rq) = cur_ir.find_request(st.target) else {
                 fail err(st.kind.span, "E_JOURNEY_STEP",
                     "journey '${j.name.text}' replies to unknown request '${st.target}'")
             }
+            if pending_req != rq.name || phase != rq.pending_state {
+                fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
+                    "journey '${j.name.text}' replies to '${st.target}' in state '$cur_scr' (pending='$pending_req'), expected active request '${rq.name}'")
+            }
+            let arm_hit = for arm in rq.arms {
+                if arm.case_name == st.value {
+                    phase = arm.target_state.clone()
+                    nav = Vec.new<str>()
+                    pending_req = ""
+                    break true
+                }
+            } else { false }
+            if !arm_hit {
+                fail err(st.kind.span, "E_JOURNEY_STEP",
+                    "journey '${j.name.text}' uses unknown outcome '${st.value}' for request '${st.target}'")
+            }
+        } else if st.kind.text == "timeout" {
+            if !active_modal.is_empty() {
+                fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
+                    "journey '${j.name.text}' cannot run 'timeout ${st.target}' while modal '$active_modal' is active")
+            }
+            if !nav.is_empty() {
+                fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
+                    "journey '${j.name.text}' cannot run 'timeout ${st.target}' while on pushed route '$cur_scr'")
+            }
+            let matched_target = ""
+            for p in cur_ir.phases {
+                if p.name == st.target && p.after_ms > 0 {
+                    matched_target = p.after_target.clone()
+                    break
+                }
+            }
+            if matched_target.is_empty() {
+                fail err(st.kind.span, "E_JOURNEY_STEP",
+                    "journey '${j.name.text}' calls 'timeout ${st.target}' on a state without an 'after' timer")
+            }
+            if phase != st.target {
+                fail err(st.kind.span, "E_JOURNEY_ILLEGAL",
+                    "journey '${j.name.text}' calls 'timeout ${st.target}' while in state '$phase'")
+            }
+            phase = move matched_target
+            nav = Vec.new<str>()
+            pending_req = ""
         } else if st.kind.text == "capture" {
             if st.target.is_empty() { fail err(st.kind.span, "E_JOURNEY_STEP", "capture step requires a name") }
         } else {
             fail err(st.kind.span, "E_JOURNEY_STEP",
-                "unknown journey verb '${st.kind.text}' (expected tap, emit, reply, tab, pop, dismiss, or capture)")
+                "unknown journey verb '${st.kind.text}' (expected tap, emit, reply, timeout, tab, pop, dismiss, or capture)")
         }
     }
 }

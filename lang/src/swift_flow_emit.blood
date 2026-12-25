@@ -1,144 +1,42 @@
 namespace stebe
 
-// Emits SwiftUI Flow machines (UInt64 async ticket fencing, real NavigationStack(path:) routes,
-// single ActiveSheet enum, native .alert / .confirmationDialog, and .task(id:) cancellation).
+// Emits SwiftUI Flow wrapper views directly from typed FlowIR.
+// All state (phase, path, exclusive ActiveModal, activeTicket) lives inside the pure-Foundation
+// `<Flow>Machine`. Every action guards `machine.<action>()` BEFORE running `store.effect()`.
 
-pub fn emit_flow_swift(f: FlowDecl, views: Vec<StateViewDecl>, mut out: str) {
-    let vis = if f.exported { "public " } else { "internal " }
-    let fname = f.name.text
-    let root_states = Vec.new<StateDecl>()
-    let route_states = Vec.new<StateDecl>()
+pub fn emit_flow_swift(f: FlowDecl, ir: FlowIR, views: Vec<StateViewDecl>, mut out: str) {
+    let vis = if ir.exported { "public " } else { "internal " }
+    let fname = ir.name
+    let has_routes = ir.has_routes()
+    let has_modals = ir.has_modals()
+    let has_sheets = ir.has_sheets()
+    let init_case = ".${swift_ident(ir.initial_phase)}"
+
     let state_payload_map = Map.new<str, str>()
-    for s in f.states {
-        state_payload_map.insert(s.name.text.clone(), s.param_name.clone())
-        if s.is_route { route_states.push(s.clone()) } else { root_states.push(s.clone()) }
-    }
-    let has_root_payloads = for s in root_states { if !s.param_ty.is_empty() { break true } } else { false }
+    for p in ir.phases { state_payload_map.insert(p.name.clone(), p.param_name.clone()) }
+    for r in ir.routes { state_payload_map.insert(r.name.clone(), r.param_name.clone()) }
 
-    out.push("${vis}struct ${fname}Machine: Sendable, Equatable {\n")
-    let phase_proto = if has_root_payloads { "Sendable, Equatable" } else { "String, CaseIterable, Sendable, Equatable" }
-    out.push("    public enum Phase: $phase_proto {\n")
-    for s in root_states {
-        if s.param_ty.is_empty() { out.push("        case ${swift_ident(s.name.text)}\n") }
-        else { out.push("        case ${swift_ident(s.name.text)}(${s.param_ty})\n") }
-    }
-    out.push("    }\n")
-    for req in f.requests {
-        let req_has_payload = for arm in req.arms { if !arm.param_ty.is_empty() { break true } } else { false }
-        let oproto = if req_has_payload { "Sendable, Equatable" } else { "String, CaseIterable, Sendable, Equatable" }
-        out.push("    public enum ${req.name.text}Outcome: $oproto {\n")
-        for arm in req.arms {
-            if arm.param_ty.is_empty() { out.push("        case ${swift_ident(arm.case_name.text)}\n") }
-            else { out.push("        case ${swift_ident(arm.case_name.text)}(${arm.param_ty})\n") }
-        }
-        out.push("    }\n")
-    }
-    let init_case = ".${swift_ident(root_states[0].name.text)}"
-    out.push("    public private(set) var phase: Phase\n")
-    out.push("    private var nextTicket: UInt64 = 0\n")
-    out.push("    private var activeTicket: UInt64? = nil\n")
-    out.push("    public init(phase: Phase = $init_case) { self.phase = phase }\n\n")
-
-    for act in f.actions {
-        if act.present_sheet.is_some() || act.present_alert.is_some() || !act.nav_op.is_empty() { continue }
-        let sig = if !act.param_ty.is_empty() && !act.target_arg.is_empty() { "_ ${act.param_name}: ${act.param_ty}" } else { "" }
-        let next_expr = if act.target_arg.is_empty() { ".${swift_ident(act.target_state.text)}" }
-            else { ".${swift_ident(act.target_state.text)}(${act.target_arg})" }
-        out.push("    @discardableResult public mutating func ${swift_ident(act.name.text)}($sig) -> Bool {\n")
-        out.push("        switch phase {\n")
-        let from_cases = Vec.new<str>()
-        for fs in act.from_states {
-            let is_rt = for rs in route_states { if rs.name.text == fs.text { break true } } else { false }
-            if !is_rt { from_cases.push(".${swift_ident(fs.text)}") }
-        }
-        if !from_cases.is_empty() {
-            out.push("        case ${std.text.join(from_cases, ", ")}:\n")
-            out.push("            activeTicket = nil\n")
-            out.push("            phase = $next_expr\n")
-            out.push("            return true\n")
-            if from_cases.len() < root_states.len() { out.push("        default: return false\n") }
-        } else {
-            out.push("        default:\n            activeTicket = nil\n            phase = $next_expr\n            return true\n")
-        }
-        out.push("        }\n    }\n")
-    }
-    for al in f.alerts {
-        let bi = 0u64
-        while bi < al.buttons.len() {
-            let btn = al.buttons[bi]
-            if !btn.target_state.is_empty() {
-                out.push("    public mutating func alert_${al.name.text}_$bi() {\n")
-                out.push("        activeTicket = nil\n")
-                out.push("        phase = .${swift_ident(btn.target_state)}\n")
-                out.push("    }\n")
-            }
-            bi += 1
-        }
-    }
-    for req in f.requests {
-        let from_cases = Vec.new<str>()
-        for fs in req.from_states { from_cases.push(".${swift_ident(fs.text)}") }
-        out.push("    public mutating func start_${req.name.text}() -> UInt64? {\n")
-        out.push("        switch phase {\n")
-        out.push("        case ${std.text.join(from_cases, ", ")}:\n")
-        out.push("            nextTicket &+= 1\n")
-        out.push("            activeTicket = nextTicket\n")
-        out.push("            phase = .${swift_ident(req.pending_state.text)}\n")
-        out.push("            return nextTicket\n")
-        if from_cases.len() < root_states.len() { out.push("        default: return nil\n") }
-        out.push("        }\n    }\n")
-        out.push("    @discardableResult public mutating func finish_${req.name.text}(ticket: UInt64, outcome: ${req.name.text}Outcome) -> Bool {\n")
-        out.push("        guard case .${swift_ident(req.pending_state.text)} = phase, activeTicket == ticket else { return false }\n")
-        out.push("        activeTicket = nil\n")
-        out.push("        switch outcome {\n")
-        for arm in req.arms {
-            if arm.param_ty.is_empty() {
-                out.push("        case .${swift_ident(arm.case_name.text)}: phase = .${swift_ident(arm.target_state.text)}\n")
-            } else {
-                let targ = if arm.target_arg.is_empty() { arm.param_name.clone() } else { arm.target_arg.clone() }
-                out.push("        case .${swift_ident(arm.case_name.text)}(let ${arm.param_name}): phase = .${swift_ident(arm.target_state.text)}($targ)\n")
-            }
-        }
-        out.push("        }\n        return true\n    }\n")
-    }
-    out.push("}\n\n")
-
-    emit_flow_view_swift(f, views, root_states, route_states, state_payload_map, vis, init_case, mut out)
-}
-
-priv fn emit_flow_view_swift(
-    f: FlowDecl,
-    views: Vec<StateViewDecl>,
-    root_states: Vec<StateDecl>,
-    route_states: Vec<StateDecl>,
-    state_payload_map: Map<str, str>,
-    vis: str,
-    init_case: str,
-    mut out: str,
-) {
-    let fname = f.name.text
-    let has_routes = !route_states.is_empty()
-    let sheet_acts = Vec.new<ActionDecl>()
     let push_routes = Map.new<str, str>()
-    for act in f.actions {
-        if act.present_sheet.is_some() { sheet_acts.push(act.clone()) }
-        if act.nav_op == "push" { push_routes.insert(act.name.text.clone(), act.target_state.text.clone()) }
+    for tr in ir.transitions {
+        if tr.kind == "push" { push_routes.insert(tr.name.clone(), tr.target_state.clone()) }
     }
+    let action_motions = Map.new<str, str>()
+    for act in f.actions {
+        if act.motion_token is .Some(mtok) {
+            action_motions.insert(act.name.text.clone(), mtok.text.clone())
+        }
+    }
+    let uses_motion = !action_motions.is_empty()
     let uses_dismiss = for vw in views { if view_uses_dismiss(vw.body) { break true } } else { false }
 
+    out.push("#sourceLocation(file: \"${ir.file_path}\", line: ${ir.line})\n")
     out.push("${vis}struct $fname: View {\n")
-    if has_routes {
-        out.push("    public enum Route: Hashable, Sendable {\n")
-        for rs in route_states {
-            if rs.param_ty.is_empty() { out.push("        case ${swift_ident(rs.name.text)}\n") }
-            else { out.push("        case ${swift_ident(rs.name.text)}(${rs.param_ty})\n") }
-        }
-        out.push("    }\n")
-    }
-    emit_flow_active_sheet_decl(fname, sheet_acts, vis, mut out)
-    for req in f.requests {
-        out.push("    private struct Pending_${req.name.text}: Equatable {\n        let ticket: UInt64\n")
-        if !req.param_ty.is_empty() { out.push("        let arg: ${req.param_ty}\n") }
+    if has_routes { out.push("    public typealias Route = ${fname}Machine.Route\n") }
+    if has_modals { out.push("    public typealias ActiveModal = ${fname}Machine.ActiveModal\n") }
+
+    for rq in ir.requests {
+        out.push("    private struct Pending_${rq.name}: Equatable {\n        let ticket: UInt64\n")
+        if !rq.param_ty.is_empty() { out.push("        let arg: ${rq.param_ty}\n") }
         out.push("    }\n")
     }
 
@@ -146,21 +44,16 @@ priv fn emit_flow_view_swift(
         if p.is_binding { out.push("    @Binding public var ${swift_ident(p.name.text)}: ${p.ty}\n") }
         else { out.push("    public let ${swift_ident(p.name.text)}: ${p.ty}\n") }
     }
-    for req in f.requests {
-        let pty = if req.param_ty.is_empty() { "" } else { req.param_ty }
-        out.push("    public let run_${req.name.text}: @Sendable ($pty) async -> ${fname}Machine.${req.name.text}Outcome\n")
+    for rq in ir.requests {
+        let pty = if rq.param_ty.is_empty() { "" } else { rq.param_ty }
+        out.push("    public let run_${rq.name}: @Sendable ($pty) async -> ${fname}Machine.${rq.name}Outcome\n")
     }
     out.push("    @State private var machine: ${fname}Machine\n")
-    if has_routes { out.push("    @State private var path: [Route]\n") }
+    if uses_motion { out.push("    @Environment(\\.accessibilityReduceMotion) private var stebeReduceMotion\n") }
     if uses_dismiss { out.push("    @Environment(\\.dismiss) private var dismiss\n") }
     for lv in f.locals { out.push("    @State private var ${swift_ident(lv.name.text)}: ${lv.ty}\n") }
-    if !sheet_acts.is_empty() { out.push("    @State private var activeSheet: ActiveSheet? = nil\n") }
-    for al in f.alerts {
-        if al.param_ty.is_empty() { out.push("    @State private var alert_${al.name.text}: Bool = false\n") }
-        else { out.push("    @State private var alert_${al.name.text}: ${al.param_ty}? = nil\n") }
-    }
-    for req in f.requests { out.push("    @State private var pending_${req.name.text}: Pending_${req.name.text}? = nil\n") }
-    emit_flow_export_modal_fields(f, !sheet_acts.is_empty(), mut out)
+    for rq in ir.requests { out.push("    @State private var pending_${rq.name}: Pending_${rq.name}? = nil\n") }
+    emit_flow_export_modal_fields(ir, mut out)
 
     let init_params = Vec.new<str>()
     for p in f.params {
@@ -171,50 +64,44 @@ priv fn emit_flow_view_swift(
             init_params.push("$pn: ${esc}${p.ty}")
         }
     }
-    for req in f.requests {
-        let pty = if req.param_ty.is_empty() { "" } else { req.param_ty }
-        init_params.push("run_${req.name.text}: @escaping @Sendable ($pty) async -> ${fname}Machine.${req.name.text}Outcome")
+    for rq in ir.requests {
+        let pty = if rq.param_ty.is_empty() { "" } else { rq.param_ty }
+        init_params.push("run_${rq.name}: @escaping @Sendable ($pty) async -> ${fname}Machine.${rq.name}Outcome")
     }
     init_params.push("initialPhase: ${fname}Machine.Phase = $init_case")
     if has_routes { init_params.push("initialPath: [Route] = []") }
-    emit_flow_inits(f, init_params, route_states, sheet_acts, mut out)
+    emit_flow_inits(f, ir, init_params, mut out)
 
-    for act in f.actions {
-        let emit_stmt = if act.emit_effect.is_empty() { "" } else { "${act.emit_effect}(); " }
-        if act.present_alert is .Some(al) {
-            if !act.param_ty.is_empty() && !act.alert_arg.is_empty() {
-                out.push("    private func trigger_${act.name.text}(_ ${act.param_name}: ${act.param_ty}) { ${emit_stmt}alert_${al.text} = ${act.alert_arg} }\n")
-            } else {
-                out.push("    private func trigger_${act.name.text}() { ${emit_stmt}alert_${al.text} = true }\n")
-            }
-        } else if act.present_sheet.is_some() {
-            if !act.param_ty.is_empty() {
-                out.push("    private func trigger_${act.name.text}(_ item: ${act.param_ty}) { ${emit_stmt}activeSheet = .${swift_ident(act.name.text)}(item) }\n")
-            } else {
-                out.push("    private func trigger_${act.name.text}() { ${emit_stmt}activeSheet = .${swift_ident(act.name.text)} }\n")
-            }
-        } else if act.nav_op == "push" {
-            if !act.param_ty.is_empty() && !act.target_arg.is_empty() {
-                out.push("    private func trigger_${act.name.text}(_ ${act.param_name}: ${act.param_ty}) { ${emit_stmt}path.append(.${swift_ident(act.target_state.text)}(${act.target_arg})) }\n")
-            } else {
-                out.push("    private func trigger_${act.name.text}() { ${emit_stmt}path.append(.${swift_ident(act.target_state.text)}) }\n")
-            }
-        } else if act.nav_op == "pop" {
-            out.push("    private func trigger_${act.name.text}() { ${emit_stmt}if !path.isEmpty { path.removeLast() } }\n")
-        } else if act.nav_op == "popToRoot" {
-            out.push("    private func trigger_${act.name.text}() { ${emit_stmt}path.removeAll() }\n")
-        } else if !act.param_ty.is_empty() && !act.target_arg.is_empty() {
-            out.push("    private func trigger_${act.name.text}(_ item: ${act.param_ty}) { ${emit_stmt}_ = machine.${swift_ident(act.name.text)}(item) }\n")
+    let clear_pendings = ""
+    for rq in ir.requests { clear_pendings.push(" pending_${rq.name} = nil;") }
+
+    for tr in ir.transitions {
+        let machine_needs_param = !tr.param_ty.is_empty() && (
+            tr.kind == "present_sheet"
+            || ((tr.kind == "present_alert" || tr.kind == "present_dialog") && !tr.target_arg.is_empty())
+            || ((tr.kind == "push" || tr.kind == "become") && !tr.target_arg.is_empty())
+        )
+        let trigger_needs_param = machine_needs_param || (!tr.param_ty.is_empty() && !tr.emit_arg.is_empty())
+        let pname = if tr.param_name.is_empty() { "item" } else { tr.param_name.clone() }
+        let sig = if trigger_needs_param { "_ $pname: ${tr.param_ty}" } else { "" }
+        let call_arg = if machine_needs_param {
+            if tr.kind == "present_sheet" { pname.clone() } else { tr.target_arg.clone() }
+        } else { "" }
+        let emit_stmt = if tr.emit_effect.is_empty() { "" } else { " ${tr.emit_effect}(${tr.emit_arg})" }
+        let guard_body = "guard machine.${swift_ident(tr.name)}($call_arg) else { return };${clear_pendings}${emit_stmt}"
+        // Guard machine.<action>() atomically BEFORE running any store effect; never use animation completion!
+        if action_motions.lookup(tr.name) is .Some(mname) {
+            out.push("    private func trigger_${tr.name}($sig) { withAnimation(StebeMotion.${swift_ident(mname)}(reduceMotion: stebeReduceMotion)) { $guard_body } }\n")
         } else {
-            out.push("    private func trigger_${act.name.text}() { ${emit_stmt}_ = machine.${swift_ident(act.name.text)}() }\n")
+            out.push("    private func trigger_${tr.name}($sig) { $guard_body }\n")
         }
     }
-    for req in f.requests {
-        let sig = if req.param_ty.is_empty() { "" } else { "_ arg: ${req.param_ty}" }
-        let mk = if req.param_ty.is_empty() { "Pending_${req.name.text}(ticket: ticket)" } else { "Pending_${req.name.text}(ticket: ticket, arg: arg)" }
-        out.push("    private func trigger_${req.name.text}($sig) {\n")
-        out.push("        guard let ticket = machine.start_${req.name.text}() else { return }\n")
-        out.push("        pending_${req.name.text} = $mk\n    }\n")
+    for rq in ir.requests {
+        let sig = if rq.param_ty.is_empty() { "" } else { "_ arg: ${rq.param_ty}" }
+        let mk = if rq.param_ty.is_empty() { "Pending_${rq.name}(ticket: ticket)" } else { "Pending_${rq.name}(ticket: ticket, arg: arg)" }
+        out.push("    private func trigger_${rq.name}($sig) {\n")
+        out.push("        guard let ticket = machine.start_${rq.name}() else { return }\n")
+        out.push("        pending_${rq.name} = $mk\n    }\n")
     }
     for p in f.params {
         if p.is_effect {
@@ -225,13 +112,12 @@ priv fn emit_flow_view_swift(
     }
 
     let flow_acts = Set.new<str>()
-    for act in f.actions { let _ = flow_acts.insert(act.name.text.clone()) }
-    for req in f.requests { let _ = flow_acts.insert(req.name.text.clone()) }
+    for tr in ir.transitions { let _ = flow_acts.insert(tr.name.clone()) }
+    for rq in ir.requests { let _ = flow_acts.insert(rq.name.clone()) }
 
     out.push("    @ViewBuilder private var rootPhaseView: some View {\n        switch machine.phase {\n")
     for vw in views {
-        let is_rt = for rs in route_states { if rs.name.text == vw.state_name.text { break true } } else { false }
-        if is_rt { continue }
+        if ir.is_route_name(vw.state_name.text) { continue }
         let pname = state_payload_map.lookup(vw.state_name.text) ?? ""
         if pname.is_empty() { out.push("        case .${swift_ident(vw.state_name.text)}:\n") }
         else { out.push("        case .${swift_ident(vw.state_name.text)}(let $pname):\n") }
@@ -239,58 +125,76 @@ priv fn emit_flow_view_swift(
     }
     out.push("        }\n    }\n")
 
-    emit_flow_state_reporter(f, root_states, route_states, sheet_acts, mut out)
+    emit_flow_state_reporter(ir, mut out)
 
     out.push("    public var body: some View {\n")
     out.push("        #if STEBE_EXPORT_HOST\n        let _ = stebePublishCompiledState()\n        #endif\n")
     if has_routes {
-        out.push("        NavigationStack(path: $$path) {\n            rootPhaseView\n                .navigationDestination(for: Route.self) { route in\n                    switch route {\n")
+        out.push("        NavigationStack(path: Binding(get: { machine.path }, set: { machine.syncPath($$0) })) {\n            rootPhaseView\n                .navigationDestination(for: Route.self) { route in\n                    switch route {\n")
         for vw in views {
-            let is_rt = for rs in route_states { if rs.name.text == vw.state_name.text { break true } } else { false }
-            if !is_rt { continue }
+            if !ir.is_route_name(vw.state_name.text) { continue }
             let pname = state_payload_map.lookup(vw.state_name.text) ?? ""
             if pname.is_empty() { out.push("                    case .${swift_ident(vw.state_name.text)}:\n") }
             else { out.push("                    case .${swift_ident(vw.state_name.text)}(let $pname):\n") }
             emit_view_swift(vw.body, 6, true, flow_acts, push_routes, mut out)
         }
         out.push("                    }\n                }\n        }")
-    } else if f.use_nav_stack {
+    } else if ir.use_nav_stack {
         out.push("        NavigationStack {\n            rootPhaseView\n        }")
     } else {
         out.push("        rootPhaseView")
     }
 
-    if !sheet_acts.is_empty() {
-        out.push("\n        .sheet(item: $$activeSheet) { sheet in\n            switch sheet {\n")
-        for sa in sheet_acts {
-            let .Some(sh) = sa.present_sheet else { continue }
-            if sa.param_ty.is_empty() {
-                let sargs = format_present_args(sa, "", flow_acts)
-                out.push("            case .${swift_ident(sa.name.text)}:\n                ${sh.text}($sargs)\n")
+    if has_sheets {
+        out.push("\n        .sheet(item: Binding(get: { machine.activeSheetModal }, set: { if $$0 == nil { _ = machine.dismissModal() } })) { modal in\n            switch modal {\n")
+        for md in ir.modals {
+            if md.kind != "sheet" { continue }
+            if md.param_ty.is_empty() {
+                let sargs = format_present_args_ir(md, "", flow_acts)
+                out.push("            case .${swift_ident(md.swift_case)}:\n                ${md.target_component}($sargs)\n")
             } else {
-                let sargs = format_present_args(sa, sa.param_name, flow_acts)
-                out.push("            case .${swift_ident(sa.name.text)}(let ${sa.param_name}):\n                ${sh.text}($sargs)\n")
+                let sargs = format_present_args_ir(md, md.param_name, flow_acts)
+                out.push("            case .${swift_ident(md.swift_case)}(let ${md.param_name}):\n                ${md.target_component}($sargs)\n")
             }
         }
+        let has_non_sheet = for md in ir.modals { if md.kind != "sheet" { break true } } else { false }
+        if has_non_sheet { out.push("            default:\n                EmptyView()\n") }
         out.push("            }\n        }")
     }
-    emit_flow_alerts_swift(f.alerts, mut out)
-    for req in f.requests {
-        let pass = if req.param_ty.is_empty() { "" } else { "pending.arg" }
-        out.push("\n        .task(id: pending_${req.name.text}) { guard let pending = pending_${req.name.text} else { return }; let outcome = await run_${req.name.text}($pass); guard !Task.isCancelled else { return }; _ = machine.finish_${req.name.text}(ticket: pending.ticket, outcome: outcome) }")
+    emit_flow_alerts_ir_swift(ir.modals, mut out)
+    if ir.has_after_timers() {
+        out.push("\n        .task(id: machine) {\n")
+        if ir.has_modals() { out.push("            guard machine.activeModal == nil else { return }\n") }
+        if ir.has_routes() { out.push("            guard machine.path.isEmpty else { return }\n") }
+        for p in ir.phases {
+            if p.after_ms == 0 { continue }
+            out.push("            if case .${swift_ident(p.name)} = machine.phase {\n")
+            out.push("                try? await Task.sleep(for: .milliseconds(${p.after_ms}))\n")
+            out.push("                guard !Task.isCancelled else { return }\n")
+            out.push("                _ = machine.timeout_${p.name}()\n")
+            out.push("            }\n")
+        }
+        out.push("        }")
     }
-    emit_flow_export_on_appear(f, !sheet_acts.is_empty(), mut out)
-    out.push("\n    }\n}\n\n")
+    for rq in ir.requests {
+        let pass = if rq.param_ty.is_empty() { "" } else { "pending.arg" }
+        out.push("\n        .task(id: pending_${rq.name}) { guard let pending = pending_${rq.name} else { return }; let outcome = await run_${rq.name}($pass); guard !Task.isCancelled else { return }; _ = machine.finish_${rq.name}(ticket: pending.ticket, outcome: outcome) }")
+    }
+    if !ir.requests.is_empty() {
+        out.push("\n        .onDisappear { machine.invalidateActiveRequest();${clear_pendings} }")
+    }
+    emit_flow_export_on_appear(ir, mut out)
+    out.push("\n    }\n}\n#sourceLocation()\n\n")
 }
 
-priv fn format_present_args(act: ActionDecl, item_var: str, flow_acts: Set<str>) -> str {
-    if act.present_args.is_empty() {
+priv fn format_present_args_ir(md: IRModal, item_var: str, flow_acts: Set<str>) -> str {
+    if md.present_args.is_empty() {
         if item_var.is_empty() { return "" }
-        return "${act.param_name}: $item_var"
+        return "${md.param_name}: $item_var"
     }
     let parts = Vec.new<str>()
-    for a in act.present_args {
-        let ev = if !item_var.is_empty() && a.expr == act.param_name {
+    for a in md.present_args {
+        let ev = if !item_var.is_empty() && a.expr == md.param_name {
             item_var.clone()
         } else if flow_acts.contains(a.expr) {
             "trigger_${a.expr}"
@@ -298,8 +202,8 @@ priv fn format_present_args(act: ActionDecl, item_var: str, flow_acts: Set<str>)
             map_token_expr(a.expr)
         }
         if a.label.is_empty() {
-            if !item_var.is_empty() && a.expr == act.param_name {
-                parts.push("${act.param_name}: $item_var")
+            if !item_var.is_empty() && a.expr == md.param_name {
+                parts.push("${md.param_name}: $item_var")
             } else {
                 parts.push(move ev)
             }

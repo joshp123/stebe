@@ -11,3 +11,27 @@ export service Persistence {
     loadCatalog() throws -> RemindersCatalog?;
     saveCatalog(catalog: RemindersCatalog) throws -> Void;
 }
+
+export store RemindersStore needs { Clock, Persistence } {
+    query lists: [ReminderList];
+    query reminders: [Reminder];
+    query hasLoadError: Bool;
+    query loadErrorMessage: String;
+    query todayCountText: String;
+    query scheduledCountText: String;
+    query allCountText: String;
+    query flaggedCountText: String;
+    query completedCountText: String;
+    query list(id: String) -> ReminderList?;
+    command createReminder(_ draft: Reminder);
+    command updateReminder(_ edited: Reminder);
+    command deleteReminder(id: String);
+    command createList(_ draft: ReminderList);
+    command deleteList(id: String);
+    command clearCompleted();
+    command loadSampleData();
+    command toggleComplete(id: String);
+    command toggleFlag(id: String);
+    command toggleEditingLists();
+    request reloadReminders() fails { failed };
+}

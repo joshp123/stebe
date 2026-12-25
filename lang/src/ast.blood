@@ -163,7 +163,11 @@ pub struct StateDecl {
     param_name: str,
     param_ty: str,
     is_route: bool,
+    is_terminal: bool,
+    is_recursive: bool,
     sample_expr: str,
+    after_ms: u64,
+    after_target: Token,
 }
 
 pub struct OutcomeArm {
@@ -178,14 +182,17 @@ pub struct OutcomeArm {
 pub struct ActionDecl {
     name: Token,
     is_event: bool,
+    when_idle: bool,
     param_name: str,
     param_ty: str,
     sample_expr: str,
     from_states: Vec<Token>,
-    nav_op: str, // "" | "push" | "pop" | "popToRoot"
+    nav_op: str, // "" | "push" | "pop" | "popToRoot" | "stay"
     target_state: Token,
     target_arg: str,
     emit_effect: str,
+    emit_arg: str,
+    motion_token: Option<Token>,
     present_sheet: Option<Token>,
     present_args: Vec<ViewArg>,
     present_alert: Option<Token>,
@@ -296,10 +303,12 @@ pub struct StebeModule {
     proto_files: Vec<ProtoSchemaFile>,
     sample_files: Vec<ParsedSampleFile>,
     tokens_decls: Vec<TokensDecl>,
+    motions: Vec<MotionDecl>,
     palettes: Vec<PaletteDecl>,
     roles: Vec<RoleDecl>,
     copies: Vec<CopyDecl>,
     services: Vec<ServiceDecl>,
+    stores: Vec<StoreDecl>,
     components: Vec<ComponentDecl>,
     variants: Vec<VariantDecl>,
     flows: Vec<FlowDecl>,

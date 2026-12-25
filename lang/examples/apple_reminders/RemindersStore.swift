@@ -1,15 +1,7 @@
 import Foundation
 import Observation
 
-// Live and deterministic service implementations wired via `provide live` / `provide preview`.
-
-public struct LiveClock: Clock {
-    public init() {}
-
-    public func nowIso() -> String {
-        Date.now.ISO8601Format()
-    }
-}
+// Deterministic preview/in-memory service implementations. Live OS adapters live in Adapters/LiveAdapters.swift.
 
 public struct FixedClock: Clock {
     public let iso: String
@@ -20,40 +12,6 @@ public struct FixedClock: Clock {
 
     public func nowIso() -> String {
         iso
-    }
-}
-
-public struct FilePersistence: Persistence {
-    public let url: URL?
-
-    public init(url: URL? = FilePersistence.defaultPersistenceURL()) {
-        self.url = url
-    }
-
-    public static func defaultPersistenceURL() -> URL? {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return nil
-        }
-        let bundleId = Bundle.main.bundleIdentifier ?? "dev.stebe.sample.AppleReminders"
-        return base.appendingPathComponent(bundleId, isDirectory: true).appendingPathComponent("reminders.json")
-    }
-
-    public func loadCatalog() throws -> RemindersCatalog? {
-        guard let url, FileManager.default.fileExists(atPath: url.path) else {
-            return nil
-        }
-        let data = try Data(contentsOf: url)
-        return try JSONDecoder().decode(RemindersCatalog.self, from: data)
-    }
-
-    public func saveCatalog(catalog: RemindersCatalog) throws {
-        guard let url else { return }
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let data = try JSONEncoder().encode(catalog)
-        try data.write(to: url, options: .atomic)
     }
 }
 
@@ -86,7 +44,7 @@ private enum ReminderDateCodec {
     }
 
     static func formatShort(_ date: Date, relativeTo now: Date) -> String {
-        let cal = Calendar.current
+        let cal = utcCalendar
         let timeFormatter = DateFormatter()
         timeFormatter.calendar = cal
         timeFormatter.timeZone = cal.timeZone
@@ -271,14 +229,17 @@ public final class RemindersStore {
     public var loadErrorMessage: String = "The reminders data could not be read because it is not in a valid format."
     public var persistenceErrorMessage: String? = nil
 
+    private let fallbackCatalog: RemindersCatalog
     private let clock: any Clock
     private let persistence: any Persistence
 
     public init(
-        catalog: RemindersCatalog = StebeSample_defaultReminders.value,
+        catalog: RemindersCatalog? = nil,
         clock: any Clock,
         persistence: any Persistence
     ) {
+        let seed = catalog ?? RemindersCatalog(lists: [], reminders: [])
+        self.fallbackCatalog = seed
         self.clock = clock
         self.persistence = persistence
         if let now = ReminderDateCodec.parse(clock.nowIso()) {
@@ -289,8 +250,8 @@ public final class RemindersStore {
                 self.lists = loaded.lists
                 self.reminders = loaded.reminders
             } else {
-                self.lists = catalog.lists
-                self.reminders = catalog.reminders
+                self.lists = seed.lists
+                self.reminders = seed.reminders
             }
         } catch {
             // Never silently overwrite unreadable user data with sample records.
@@ -302,7 +263,7 @@ public final class RemindersStore {
     }
 
     private var nowDate: Date {
-        ReminderDateCodec.parse(clock.nowIso()) ?? Date.now
+        ReminderDateCodec.parse(clock.nowIso()) ?? Date(timeIntervalSince1970: 0)
     }
 
     private var endOfTodayUtc: Date {
@@ -324,7 +285,7 @@ public final class RemindersStore {
         }
     }
 
-    public func reloadReminders() async throws {
+    public func reloadReminders() async throws(ReloadRemindersError) {
         do {
             if let loaded = try persistence.loadCatalog() {
                 lists = loaded.lists
@@ -334,14 +295,13 @@ public final class RemindersStore {
         } catch {
             hasLoadError = true
             loadErrorMessage = "Saved reminders could not be read: \(error.localizedDescription)"
-            throw error
+            throw ReloadRemindersError.failed
         }
     }
 
     public func loadSampleData() {
-        let sample = StebeSample_defaultReminders.value
-        lists = sample.lists
-        reminders = sample.reminders
+        lists = fallbackCatalog.lists
+        reminders = fallbackCatalog.reminders
         hasLoadError = false
         _ = persistIfConfigured()
     }
@@ -504,30 +464,23 @@ public final class RemindersStore {
         lists.first?.id ?? "reminders"
     }
 
-    public var sampleListId: String {
-        guard let preferred = lists.first(where: { $0.id == "groceries" }) ?? lists.first else {
-            preconditionFailure("RemindersStore requires canonical lists from default_reminders.textproto")
-        }
-        return preferred.id
-    }
-
-    public var sampleReminder: Reminder {
-        guard let first = reminders.first(where: { !$0.isCompleted }) ?? reminders.first else {
-            preconditionFailure("RemindersStore requires canonical reminders from default_reminders.textproto")
-        }
-        return first
-    }
-
-    public var sampleReminderId: String {
-        sampleReminder.id
-    }
-
     // MARK: - Draft Constructors & Mutations
+
+    private var nextGeneratedId: Int = 1
+
+    private func nextId(_ prefix: String) -> String {
+        while true {
+            let candidate = "\(prefix)-\(nextGeneratedId)"
+            nextGeneratedId += 1
+            let exists = reminders.contains(where: { $0.id == candidate }) || lists.contains(where: { $0.id == candidate })
+            if !exists { return candidate }
+        }
+    }
 
     public func beginNewReminder(listId: String) -> Reminder {
         let resolvedListId = list(id: listId)?.id ?? defaultListId
         return Reminder(
-            id: UUID().uuidString,
+            id: nextId("rem"),
             listId: resolvedListId,
             title: "",
             notes: "",
@@ -547,7 +500,7 @@ public final class RemindersStore {
 
     public func beginNewList() -> ReminderList {
         ReminderList(
-            id: UUID().uuidString,
+            id: nextId("list"),
             name: "",
             color: .blue,
             icon: .listBullet
@@ -632,3 +585,21 @@ public final class RemindersStore {
         persistIfConfigured()
     }
 }
+
+#if STEBE_EXPORT_HOST || STEBE_JOURNEY_TEST
+public extension RemindersStore {
+    var sampleListId: String {
+        lists.first(where: { $0.id == "groceries" })?.id ?? lists.first?.id ?? defaultListId
+    }
+
+    var sampleReminder: Reminder {
+        reminders.first(where: { !$0.isCompleted })
+            ?? reminders.first
+            ?? beginNewReminder(listId: defaultListId)
+    }
+
+    var sampleReminderId: String {
+        sampleReminder.id
+    }
+}
+#endif

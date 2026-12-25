@@ -75,6 +75,48 @@ priv fn find_dot(s: str) -> u64 {
     0
 }
 
+pub fn is_imperative_modifier(name: str) -> bool {
+    name == "onAppear" || name == "onDisappear" || name == "onChange" || name == "task"
+        || name == "gesture" || name == "simultaneousGesture" || name == "highPriorityGesture"
+        || name == "onTapGesture" || name == "onLongPressGesture" || name == "onReceive"
+        || name == "onSubmit" || name == "onOpenURL" || name == "onContinueUserActivity"
+        || name == "onHover" || name == "onKeyPress" || name == "onPreferenceChange"
+}
+
+pub fn is_allowed_declarative_modifier(name: str) -> bool {
+    name == "padding" || name == "frame" || name == "fixedSize" || name == "layoutPriority"
+        || name == "ignoresSafeArea" || name == "safeAreaInset" || name == "offset"
+        || name == "scaleEffect" || name == "rotationEffect" || name == "rotation" || name == "zIndex"
+        || name == "aspectRatio" || name == "containerRelativeFrame"
+        || name == "role" || name == "font" || name == "foregroundStyle" || name == "background"
+        || name == "overlay" || name == "clipShape" || name == "clipped" || name == "cornerRadius"
+        || name == "concentricBorder" || name == "fill" || name == "stroke" || name == "strokeBorder"
+        || name == "tint" || name == "opacity" || name == "shadow" || name == "glassEffect"
+        || name == "contentShape" || name == "compositingGroup" || name == "symbolRenderingMode"
+        || name == "blendMode" || name == "mask"
+        || name == "lineLimit" || name == "multilineTextAlignment" || name == "truncationMode"
+        || name == "textCase" || name == "monospacedDigit" || name == "bold" || name == "italic"
+        || name == "underline" || name == "strikethrough" || name == "kerning" || name == "tracking"
+        || name == "minimumScaleFactor" || name == "allowsTightening" || name == "textSelection"
+        || name == "buttonStyle" || name == "buttonBorderShape" || name == "controlSize"
+        || name == "pickerStyle" || name == "toggleStyle" || name == "progressViewStyle"
+        || name == "textFieldStyle" || name == "textInputAutocapitalization" || name == "autocorrectionDisabled"
+        || name == "keyboardType" || name == "disabled" || name == "labelsHidden" || name == "tag"
+        || name == "badge" || name == "redacted"
+        || name == "listStyle" || name == "listRowBackground" || name == "listRowInsets"
+        || name == "listRowSeparator" || name == "listSectionSpacing" || name == "scrollContentBackground"
+        || name == "scrollIndicators" || name == "headerProminence" || name == "navigationTitle"
+        || name == "navigationSubtitle" || name == "navigationBarTitleDisplayMode"
+        || name == "navigationBarBackButtonHidden" || name == "toolbar" || name == "toolbarTitleDisplayMode"
+        || name == "toolbarBackground" || name == "searchable" || name == "swipeActions"
+        || name == "contextMenu" || name == "onDelete" || name == "presentationDetents"
+        || name == "presentationDragIndicator" || name == "interactiveDismissDisabled"
+        || name == "accessibilityLabel" || name == "accessibilityHint" || name == "accessibilityValue"
+        || name == "accessibilityHidden" || name == "accessibilityIdentifier"
+        || name == "accessibilityAddTraits" || name == "accessibilityRemoveTraits"
+        || name == "accessibilityElement"
+}
+
 pub fn check_view_design(node: ViewNode, m: StebeModule, idx: SymbolIndex, env: TokenCheckEnv) fails { Problem } {
     check_view_design_ctx(node, m, idx, env, false)?
 }
@@ -89,19 +131,24 @@ priv fn check_view_design_ctx(node: ViewNode, m: StebeModule, idx: SymbolIndex, 
     }
 
     for a in node.args {
-        if a.is_string_lit && !a.is_raw {
-            fail err(a.span, "E_RAW_COPY",
-                "raw string literal ${a.expr} in '${node.name.text}'; put copy in a typed copy block or mark raw(...)")
+        if a.is_raw {
+            fail err_fix(a.span, "E_RAW_ESCAPE_REMOVED",
+                "silent `raw(...)` escape hatch in '${node.name.text}' has been removed",
+                "use a typed design token, visual role, copy key, or valid non-magic dimension")
         }
-        if a.is_hex_lit && !a.is_raw {
+        if a.is_string_lit {
+            fail err(a.span, "E_RAW_COPY",
+                "raw string literal ${a.expr} in '${node.name.text}'; put copy in a typed copy block")
+        }
+        if a.is_hex_lit {
             fail err(a.span, "E_RAW_COLOR",
                 "raw hex colour ${a.expr} in '${node.name.text}'; declare a colour token instead")
         }
-        if a.is_number_lit && !a.is_raw && (a.label == "spacing" || a.label == "cornerRadius") {
+        if a.is_number_lit && (a.label == "spacing" || a.label == "cornerRadius") {
             fail err(a.span, "E_RAW_SPACING",
-                "magic number ${a.expr} for '${a.label}'; use a named space/radius token or raw(...)")
+                "magic number ${a.expr} for '${a.label}'; use a named space/radius token")
         }
-        if !a.is_raw && !a.is_action {
+        if !a.is_action {
             check_token_ref(a.expr, a.span, env)?
         }
     }
@@ -131,28 +178,51 @@ priv fn check_view_design_ctx(node: ViewNode, m: StebeModule, idx: SymbolIndex, 
     let has_role = role_count > 0
 
     for md in node.mods {
+        if is_imperative_modifier(md.name.text) {
+            fail err_fix(md.name.span, "E_IMPERATIVE_MODIFIER",
+                "imperative SwiftUI modifier '.${md.name.text}' is forbidden in Stebe views",
+                "express lifecycle, async work, and mutations via checked flow actions, requests, or events")
+        }
+        if !is_allowed_declarative_modifier(md.name.text) {
+            fail err_fix(md.name.span, "E_UNKNOWN_MODIFIER",
+                "unallowlisted SwiftUI modifier '.${md.name.text}' is not permitted in Stebe views",
+                "use a declarative allowlisted SwiftUI modifier or a visual .role(...)")
+        }
         if md.name.text == "font" {
             if has_role {
                 fail err(md.name.span, "E_HIERARCHY_OVERRIDE",
                     "cannot override .font(...) on a view that already declares a visual role")
             }
             for a in md.args {
-                if !a.is_raw {
-                    fail err(a.span, "E_RAW_FONT", "use a typed visual .role(...) instead of raw .font(${a.expr})")
+                if a.is_raw {
+                    fail err_fix(a.span, "E_RAW_ESCAPE_REMOVED",
+                        "silent `raw(...)` escape hatch in .font(...) has been removed",
+                        "declare a typed visual .role(...) instead")
                 }
+                fail err(a.span, "E_RAW_FONT", "use a typed visual .role(...) instead of raw .font(${a.expr})")
             }
         }
         if md.name.text == "padding" || md.name.text == "cornerRadius" {
             for a in md.args {
-                if a.is_number_lit && !a.is_raw {
+                if a.is_raw {
+                    fail err_fix(a.span, "E_RAW_ESCAPE_REMOVED",
+                        "silent `raw(...)` escape hatch in .${md.name.text}(...) has been removed",
+                        "use a named space/radius token")
+                }
+                if a.is_number_lit {
                     fail err(a.span, "E_RAW_SPACING",
-                        "magic number '${a.expr}' in .${md.name.text}(...); use a named space/radius token or raw(...)")
+                        "magic number '${a.expr}' in .${md.name.text}(...); use a named space/radius token")
                 }
             }
         }
         if md.name.text == "frame" {
             for a in md.args {
-                if (a.label == "width" || a.label == "height" || a.label == "minWidth" || a.label == "minHeight") && a.is_number_lit && !a.is_raw {
+                if a.is_raw {
+                    fail err_fix(a.span, "E_RAW_ESCAPE_REMOVED",
+                        "silent `raw(...)` escape hatch in .frame(...) has been removed",
+                        "use a named hitTarget/space token or plain dimension on non-Button views")
+                }
+                if (a.label == "width" || a.label == "height" || a.label == "minWidth" || a.label == "minHeight") && a.is_number_lit {
                     let parsed = try { std.num.parse_u64(a.expr)? } catch {
                         std.Malformed { .. } => fail err(a.span, "E_FRAME_NUMBER", "invalid numeric frame value '${a.expr}'"),
                         std.Overflow { .. } => fail err(a.span, "E_FRAME_NUMBER", "frame value '${a.expr}' overflows u64"),
@@ -164,13 +234,18 @@ priv fn check_view_design_ctx(node: ViewNode, m: StebeModule, idx: SymbolIndex, 
             }
         }
         for a in md.args {
-            if a.is_hex_lit && !a.is_raw {
+            if a.is_raw {
+                fail err_fix(a.span, "E_RAW_ESCAPE_REMOVED",
+                    "silent `raw(...)` escape hatch in .${md.name.text}(...) has been removed",
+                    "use a typed design token or plain declarative argument")
+            }
+            if a.is_hex_lit {
                 fail err(a.span, "E_RAW_COLOR", "raw hex colour ${a.expr} in .${md.name.text}(...); use a named colour token")
             }
-            if a.is_string_lit && !a.is_raw {
+            if a.is_string_lit {
                 fail err(a.span, "E_RAW_COPY", "raw string literal ${a.expr} in .${md.name.text}(...); use typed copy")
             }
-            if !a.is_raw && md.name.text != "role" {
+            if md.name.text != "role" {
                 check_token_ref(a.expr, a.span, env)?
             }
         }

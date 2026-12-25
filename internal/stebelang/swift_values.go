@@ -13,19 +13,23 @@ import (
 // Emit lightweight Swift value projections. The descriptor and wire samples
 // remain available to clients using their own Protobuf runtime.
 func projectSchema(out *bytes.Buffer, file pb.FileDescriptor, types map[string]pb.MessageDescriptor) (schemaIndex, error) {
-	idx := schemaIndex{file.Path(), string(file.Package()), []string{}, []messageIndex{}}
+	idx := schemaIndex{file.Path(), string(file.Package()), []string{}, []enumDeclIndex{}, []messageIndex{}}
 	if file.Syntax() != pb.Proto3 {
 		return idx, fmt.Errorf("Swift projections currently support proto3")
 	}
 	for i := 0; i < file.Enums().Len(); i++ {
 		e := file.Enums().Get(i)
 		idx.Enums = append(idx.Enums, string(e.Name()))
+		cases := make([]string, 0, e.Values().Len())
 		fmt.Fprintf(out, "public enum %s: String, CaseIterable, Identifiable, Sendable, Codable {\n", e.Name())
 		for j := 0; j < e.Values().Len(); j++ {
 			v := e.Values().Get(j)
-			fmt.Fprintf(out, "    case %s = %q\n", enumCase(e, v), v.Name())
+			c := enumCase(e, v)
+			cases = append(cases, strings.Trim(c, "`"))
+			fmt.Fprintf(out, "    case %s = %q\n", c, v.Name())
 		}
 		out.WriteString("    public var id: Self { self }\n}\n\n")
+		idx.EnumDecls = append(idx.EnumDecls, enumDeclIndex{Name: string(e.Name()), Cases: cases})
 	}
 	for i := 0; i < file.Messages().Len(); i++ {
 		m := file.Messages().Get(i)
@@ -132,10 +136,24 @@ func enumCase(e pb.EnumDescriptor, v pb.EnumValueDescriptor) string {
 
 func (s *sampleIndex) writeMessage(out *bytes.Buffer, m pb.Message, depth int) error {
 	d := m.Descriptor()
+	var entityID string
+	if idField := d.Fields().ByName("id"); idField != nil && idField.Kind() == pb.StringKind {
+		entityID = m.Get(idField).String()
+	}
 	fmt.Fprintf(out, "%s(", d.Name())
 	indent := strings.Repeat("    ", depth)
 	for i := 0; i < d.Fields().Len(); i++ {
 		f := d.Fields().Get(i)
+		if !f.IsList() && f.Kind() == pb.StringKind && strings.HasSuffix(string(f.Name()), "_id") {
+			if target := m.Get(f).String(); target != "" {
+				s.Refs = append(s.Refs, entityRefIndex{
+					EntityType: string(d.Name()),
+					EntityID:   entityID,
+					FieldName:  string(f.Name()),
+					TargetID:   target,
+				})
+			}
+		}
 		if i > 0 {
 			out.WriteByte(',')
 		}

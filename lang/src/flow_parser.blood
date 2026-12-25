@@ -113,8 +113,12 @@ pub fn Parser.parse_flow(mut p: Parser, exported: bool) -> FlowDecl fails { Prob
         let kw = p.expect_ident()?
         if kw.text == "local" {
             locals.push(p.parse_local_var()?)
-        } else if kw.text == "state" || kw.text == "route" {
-            let is_route = kw.text == "route"
+        } else if kw.text == "state" || kw.text == "route" || kw.text == "terminal" || kw.text == "recursive" {
+            let is_terminal = kw.text == "terminal"
+            let is_recursive = kw.text == "recursive"
+            if is_terminal { p.expect("state")? }
+            else if is_recursive { p.expect("route")? }
+            let is_route = kw.text == "route" || is_recursive
             let sname = p.expect_ident()?
             let sp_name = ""
             let sp_ty = ""
@@ -125,10 +129,46 @@ pub fn Parser.parse_flow(mut p: Parser, exported: bool) -> FlowDecl fails { Prob
                 p.expect(")")?
             }
             let sample_expr = p.parse_optional_sample()?
+            let after_ms = 0u64
+            let after_target = Token { kind: TokenKind.Ident, text: "", span: sname.span.clone() }
+            if p.eat("after") {
+                let neg = p.eat("-")
+                let ntok = p.at()
+                if ntok.kind != TokenKind.Number {
+                    fail err_fix(ntok.span, "E_AFTER_DURATION",
+                        "expected positive integer milliseconds after 'after', got '${ntok.text}'",
+                        "write a positive duration like `after 1200ms -> become overview;`")
+                }
+                p.pos += 1
+                let ms_u = try { std.num.parse_u64(ntok.text)? } catch {
+                    std.Malformed { .. } => fail err_fix(ntok.span, "E_AFTER_DURATION",
+                        "after duration '${ntok.text}' must be a positive integer in milliseconds",
+                        "write a positive integer duration like `after 1200ms -> become overview;`"),
+                    std.Overflow { .. } => fail err_fix(ntok.span, "E_AFTER_DURATION",
+                        "after duration '${ntok.text}' overflows integer range",
+                        "write a positive integer duration like `after 1200ms -> become overview;`"),
+                }
+                if neg || ms_u == 0 {
+                    fail err_fix(ntok.span, "E_AFTER_DURATION",
+                        "after duration must be > 0ms",
+                        "write a positive duration like `after 1200ms -> become overview;`")
+                }
+                let unit = p.expect_ident()?
+                if unit.text != "ms" {
+                    fail err_fix(unit.span, "E_AFTER_DURATION",
+                        "expected 'ms' unit after duration '${ntok.text}', got '${unit.text}'",
+                        "write duration in milliseconds, e.g. `after 1200ms -> become overview;`")
+                }
+                after_ms = ms_u
+                p.expect("->")?
+                p.expect("become")?
+                after_target = p.expect_ident()?
+            }
             p.expect_semi()?
             states.push(StateDecl {
                 name: move sname, param_name: move sp_name, param_ty: move sp_ty,
-                is_route, sample_expr: move sample_expr,
+                is_route, is_terminal, is_recursive, sample_expr: move sample_expr,
+                after_ms, after_target: move after_target,
             })
         } else if kw.text == "alert" {
             alerts.push(p.parse_alert(false)?)
@@ -147,18 +187,30 @@ pub fn Parser.parse_flow(mut p: Parser, exported: bool) -> FlowDecl fails { Prob
             }
             p.expect("from")?
             let from_states = p.parse_ident_csv()?
+            let when_idle = if is_event { p.eat("whenIdle") } else { false }
             let sample_expr = p.parse_optional_sample()?
             p.expect("{")?
             let target = Token { kind: TokenKind.Ident, text: "", span: aname.span.clone() }
             let target_arg = ""
             let nav_op = ""
             let emit_eff = ""
+            let emit_arg = ""
+            let motion_token: Option<Token> = .None
             let present_sheet: Option<Token> = .None
             let present_args = Vec.new<ViewArg>()
             let present_alert: Option<Token> = .None
             let alert_arg = ""
             if p.eat("emit") {
                 emit_eff = p.parse_dotted_path()?.0
+                if p.at().text == "(" {
+                    let eargs = p.parse_arg_list()?
+                    let rendered = Vec.new<str>()
+                    for ea in eargs {
+                        if ea.label.is_empty() { rendered.push(ea.expr.clone()) }
+                        else { rendered.push("${ea.label}: ${ea.expr}") }
+                    }
+                    emit_arg = std.text.join(rendered, ", ")
+                }
                 let _ = p.eat(",")
             }
             if p.eat("present") {
@@ -176,29 +228,37 @@ pub fn Parser.parse_flow(mut p: Parser, exported: bool) -> FlowDecl fails { Prob
                 nav_op = "push"
                 target = p.expect_ident()?
                 if p.eat("(") && !p.eat(")") {
-                    target_arg = p.parse_dotted_path()?.0
+                    target_arg = p.parse_view_arg()?.expr
                     p.expect(")")?
                 }
             } else if p.eat("pop") {
                 nav_op = "pop"
             } else if p.eat("popToRoot") {
                 nav_op = "popToRoot"
+            } else if p.eat("stay") {
+                nav_op = "stay"
             } else {
                 p.expect("become")?
                 target = p.expect_ident()?
                 if p.eat("(") && !p.eat(")") {
-                    target_arg = p.parse_dotted_path()?.0
+                    target_arg = p.parse_view_arg()?.expr
                     p.expect(")")?
                 }
+            }
+            if p.eat("with") {
+                p.expect("motion")?
+                p.expect(".")?
+                motion_token = .Some(p.expect_ident()?)
             }
             p.expect_semi()?
             p.expect("}")?
             actions.push(ActionDecl {
-                name: move aname, is_event, param_name: move param_name, param_ty: move param_ty,
+                name: move aname, is_event, when_idle, param_name: move param_name, param_ty: move param_ty,
                 sample_expr: move sample_expr,
                 from_states: move from_states, nav_op: move nav_op, target_state: move target, target_arg: move target_arg,
-                emit_effect: move emit_eff, present_sheet: move present_sheet,
-                present_args: move present_args, present_alert: move present_alert, alert_arg: move alert_arg,
+                emit_effect: move emit_eff, emit_arg: move emit_arg, motion_token: move motion_token,
+                present_sheet: move present_sheet, present_args: move present_args,
+                present_alert: move present_alert, alert_arg: move alert_arg,
             })
         } else if kw.text == "request" {
             let rname = p.expect_ident()?

@@ -46,7 +46,15 @@ pub struct ProvideBinding {
 
 pub struct ProvideBlock {
     env_name: Token, // "live" | "preview" | named environment
+    world_label: str, // "" for default live/preview, else e.g. "empty" in `provide preview "empty"`
+    seed_sample: str, // optional `seed: sampleName;`
+    seed_span: SourceSpan,
     bindings: Vec<ProvideBinding>,
+}
+
+pub fn ProvideBlock.world_name(pb: ProvideBlock) -> str {
+    if !pb.world_label.is_empty() { return pb.world_label.clone() }
+    pb.env_name.text.clone()
 }
 
 pub fn Parser.parse_palette(mut p: Parser, exported: bool) -> PaletteDecl fails { Problem } {
@@ -128,11 +136,25 @@ pub fn Parser.parse_service(mut p: Parser, exported: bool) -> ServiceDecl fails 
 
 pub fn Parser.parse_provide_block(mut p: Parser) -> ProvideBlock fails { Problem } {
     let env_name = p.expect_ident()?
+    let world_label = ""
+    if p.at().kind == TokenKind.StringLit {
+        world_label = p.at().text.clone()
+        p.pos += 1
+    }
     p.expect("{")?
+    let seed_sample = ""
+    let seed_span = env_name.span.clone()
     let bindings = Vec.new<ProvideBinding>()
     while !p.eat("}") {
         if p.at().text == ";" { p.reject_block_semi()?; continue }
         let first = p.expect_ident()?
+        if first.text == "seed" && p.eat(":") {
+            let smp = p.expect_ident()?
+            seed_sample = smp.text.clone()
+            seed_span = smp.span
+            p.expect_semi()?
+            continue
+        }
         let sname = first.clone()
         let expr = ""
         if p.eat("=") {
@@ -151,7 +173,10 @@ pub fn Parser.parse_provide_block(mut p: Parser) -> ProvideBlock fails { Problem
         p.expect_semi()?
         bindings.push(ProvideBinding { service_name: move sname, impl_expr: move expr, span: first.span })
     }
-    ProvideBlock { env_name: move env_name, bindings: move bindings }
+    ProvideBlock {
+        env_name: move env_name, world_label: move world_label,
+        seed_sample: move seed_sample, seed_span: move seed_span, bindings: move bindings,
+    }
 }
 
 priv fn Parser.parse_provider_expr(mut p: Parser) -> str fails { Problem } {
@@ -177,49 +202,7 @@ priv fn Parser.parse_provider_args(mut p: Parser) -> str fails { Problem } {
     "(${std.text.join(parts, ", ")})"
 }
 
-pub fn check_palettes(modules: Vec<StebeModule>) fails { Problem } {
-    let proto_enums = Set.new<str>()
-    let has_protos = false
-    for m in modules {
-        for pf in m.proto_files {
-            has_protos = true
-            for en in pf.enums { let _ = proto_enums.insert(en.clone()) }
-        }
-    }
-    for m in modules {
-        for pal in m.palettes {
-            if has_protos && !proto_enums.contains(pal.enum_name.text) {
-                fail err_fix(pal.enum_name.span, "E_PALETTE_ENUM",
-                    "palette '${pal.name.text}' targets unknown Protobuf enum '${pal.enum_name.text}'",
-                    "declare `enum ${pal.enum_name.text}` in an imported .proto file")
-            }
-            let seen = Set.new<str>()
-            for c in pal.cases {
-                if !seen.insert(c.name.text.clone()) {
-                    fail err_fix(c.name.span, "E_DUP_PALETTE_CASE",
-                        "duplicate case '${c.name.text}' in palette '${pal.name.text}'",
-                        "remove or rename the duplicate palette case")
-                }
-                check_wcag_pair(ContrastCheck {
-                    fg_name: "${pal.name.text}.${c.name.text}.ink",
-                    fg_hex: c.ink_light.text.clone(),
-                    bg_name: "${pal.name.text}.${c.name.text}.fill",
-                    bg_hex: c.fill_light.text.clone(),
-                    mode: "light",
-                }, c.name.span)?
-                check_wcag_pair(ContrastCheck {
-                    fg_name: "${pal.name.text}.${c.name.text}.ink",
-                    fg_hex: c.ink_dark.text.clone(),
-                    bg_name: "${pal.name.text}.${c.name.text}.fill",
-                    bg_hex: c.fill_dark.text.clone(),
-                    mode: "dark",
-                }, c.name.span)?
-            }
-        }
-    }
-}
-
-pub fn check_app_services(app: AppDecl, m: StebeModule, idx: SymbolIndex) fails { Problem } {
+pub fn check_app_services(app: AppDecl, m: StebeModule, modules: Vec<StebeModule>, idx: SymbolIndex) fails { Problem } {
     for need in app.model_needs {
         let resolved = resolve_visible_symbol(idx, m, need.text, "service", need.span)?
         if resolved.is_none() {
@@ -228,43 +211,61 @@ pub fn check_app_services(app: AppDecl, m: StebeModule, idx: SymbolIndex) fails 
                 "declare `export service ${need.text} { ... }` and import its module")
         }
     }
-    let seen_envs = Set.new<str>()
-    let provided_by_env = Map.new<str, Set<str>>()
+    let known_samples = Set.new<str>()
+    for om in modules {
+        for si in om.sample_imports { let _ = known_samples.insert(si.name.text.clone()) }
+    }
+    let seen_worlds = Set.new<str>()
+    let has_preview = false
+    let provided_by_world = Map.new<str, Set<str>>()
     for pb in app.provides {
-        if !seen_envs.insert(pb.env_name.text.clone()) {
+        let wname = pb.world_name()
+        if pb.env_name.text == "preview" { has_preview = true }
+        if !seen_worlds.insert(wname.clone()) {
             fail err_fix(pb.env_name.span, "E_DUP_PROVIDE",
-                "duplicate `provide ${pb.env_name.text}` block in app '${app.name.text}'",
-                "merge all service bindings for '${pb.env_name.text}' into one `provide ${pb.env_name.text} { ... }` block")
+                "duplicate provide world '$wname' in app '${app.name.text}'",
+                "give each `provide` world a unique name (e.g. `provide preview \"empty\" { ... }`)")
+        }
+        if !pb.seed_sample.is_empty() && !known_samples.contains(pb.seed_sample) {
+            fail err_fix(pb.seed_span, "E_SAMPLE",
+                "`provide $wname` references unknown sample '${pb.seed_sample}'",
+                "declare `export sample ${pb.seed_sample}: <Message> from \"...textproto\";`")
         }
         let bound = Set.new<str>()
         for b in pb.bindings {
             let resolved = resolve_visible_symbol(idx, m, b.service_name.text, "service", b.service_name.span)?
             if resolved.is_none() {
                 fail err_fix(b.service_name.span, "E_UNKNOWN_SERVICE",
-                    "`provide ${pb.env_name.text}` binds unknown service '${b.service_name.text}'",
+                    "`provide $wname` binds unknown service '${b.service_name.text}'",
                     "declare `export service ${b.service_name.text} { ... }` and import its module")
             }
             if !bound.insert(b.service_name.text.clone()) {
                 fail err_fix(b.service_name.span, "E_DUP_PROVIDER",
-                    "duplicate provider for service '${b.service_name.text}' in `provide ${pb.env_name.text}`",
-                    "provide each service once per environment")
+                    "duplicate provider for service '${b.service_name.text}' in `provide $wname`",
+                    "provide each service once per world")
             }
         }
-        provided_by_env.insert(pb.env_name.text.clone(), move bound)
+        provided_by_world.insert(move wname, move bound)
+    }
+    if !has_preview {
+        fail err_fix(app.name.span, "E_MISSING_PREVIEW_WORLD",
+            "app '${app.name.text}' must declare at least one `provide preview { ... }` world",
+            "add `provide preview { ... }` so storyboards and journeys can run deterministically")
     }
     if !app.model_needs.is_empty() {
-        let required_envs = ["live", "preview"]
-        for env in required_envs {
-            let .Some(bound) = provided_by_env.lookup(env) else {
-                fail err_fix(app.model_type.span, "E_MISSING_PROVIDER",
-                    "app '${app.name.text}' model needs services but omits `provide $env { ... }`",
-                    "add `provide $env { ... }` binding every service in `needs { ... }`")
-            }
+        if !provided_by_world.contains("live") {
+            fail err_fix(app.model_type.span, "E_MISSING_PROVIDER",
+                "app '${app.name.text}' model needs services but omits `provide live { ... }`",
+                "add `provide live { ... }` binding every service in `needs { ... }`")
+        }
+        for pb in app.provides {
+            let wname = pb.world_name()
+            let .Some(bound) = provided_by_world.lookup(wname) else { continue }
             for need in app.model_needs {
                 if !bound.contains(need.text) {
                     fail err_fix(need.span, "E_MISSING_PROVIDER",
-                        "`provide $env` in app '${app.name.text}' does not provide required service '${need.text}'",
-                        "bind `${need.text}` inside `provide $env { ... }`")
+                        "`provide $wname` in app '${app.name.text}' does not provide required service '${need.text}'",
+                        "bind `${need.text}` inside `provide $wname`")
                 }
             }
         }
@@ -303,10 +304,10 @@ pub fn resolve_provider_swift_expr(service_name: str, expr: str) -> str {
     expr.clone()
 }
 
-pub fn build_provided_model_expr(app: AppDecl, env_name: str) -> Option<str> {
+pub fn build_provided_model_expr(app: AppDecl, world_name: str) -> Option<str> {
     let found: Option<ProvideBlock> = .None
     for pb in app.provides {
-        if pb.env_name.text == env_name { found = .Some(pb.clone()); break }
+        if pb.world_name() == world_name { found = .Some(pb.clone()); break }
     }
     let .Some(pb) = found else { return .None }
     let by_svc = Map.new<str, str>()
@@ -314,6 +315,9 @@ pub fn build_provided_model_expr(app: AppDecl, env_name: str) -> Option<str> {
         by_svc.insert(b.service_name.text.clone(), resolve_provider_swift_expr(b.service_name.text, b.impl_expr))
     }
     let args = Vec.new<str>()
+    if !pb.seed_sample.is_empty() {
+        args.push("catalog: StebeSample_${pb.seed_sample}.value")
+    }
     if !app.model_needs.is_empty() {
         for need in app.model_needs {
             if by_svc.lookup(need.text) is .Some(val) {

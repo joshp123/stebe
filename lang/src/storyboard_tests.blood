@@ -113,13 +113,14 @@ test "storyboard: sample clauses parse, flow emits export-only initializers, and
     let mods = storyboard_test_modules()?
     let proj = compile_modules(move mods)?
 
-    // 1. Flow emission keeps shipped Swift clean under #else and guards ActiveSheet + modal inits + .onAppear under STEBE_EXPORT_HOST.
+    // 1. Flow emission uses unified ActiveModal in pure-Foundation FlowMachine and guards modal inits under STEBE_EXPORT_HOST.
     let flow_swift = emit_module_swift(proj.modules[3], proj.modules, "base")
-    assert flow_swift.contains("#if STEBE_EXPORT_HOST\n    public enum ActiveSheet: Identifiable")
-    assert flow_swift.contains("#else\n    private enum ActiveSheet: Identifiable")
-    assert flow_swift.contains("initialSheet: ActiveSheet? = nil")
-    assert flow_swift.contains("initialAlert_deleteConfirm: String? = nil")
-    assert flow_swift.contains("initialAlert_confirmClear: Bool = false")
+    let mach_swift = emit_all_flow_machines_swift(proj.modules, proj.flow_irs)
+    assert mach_swift.contains("public enum ActiveModal: Identifiable, Sendable, Equatable")
+    assert mach_swift.contains("case sheet_openAdd")
+    assert mach_swift.contains("case alert_deleteConfirm(String)")
+    assert mach_swift.contains("case alert_confirmClear")
+    assert flow_swift.contains("initialModal: ActiveModal? = nil")
     assert flow_swift.contains(".onAppear {")
     assert flow_swift.contains("stebeDidApplyInitialModal")
 
@@ -141,13 +142,13 @@ test "storyboard: sample clauses parse, flow emits export-only initializers, and
     assert host.contains("initialPath: [.detail(store.sampleItemId), .history(store.sampleItemId)]")
     assert host.contains("// skipped ItemsMainFlow.unseeded (preview): parameterized without sample:")
     assert host.contains("screenSiteId: \"ItemsMainFlow.sheet.openAdd\"")
-    assert host.contains("initialSheet: .openAdd")
+    assert host.contains("initialModal: .sheet_openAdd")
     assert host.contains("screenSiteId: \"ItemsMainFlow.sheet.openEdit\"")
-    assert host.contains("initialSheet: .openEdit(store.sampleItem)")
+    assert host.contains("initialModal: .sheet_openEdit(store.sampleItem)")
     assert host.contains("screenSiteId: \"ItemsMainFlow.alert.deleteConfirm\"")
-    assert host.contains("initialPath: [.detail(store.sampleItemId)], initialAlert_deleteConfirm: store.sampleItemId")
+    assert host.contains("initialPath: [.detail(store.sampleItemId)], initialModal: .alert_deleteConfirm(store.sampleItemId)")
     assert host.contains("screenSiteId: \"ItemsMainFlow.alert.confirmClear\"")
-    assert host.contains("initialAlert_confirmClear: true")
+    assert host.contains("initialModal: .alert_confirmClear")
     assert host.contains("stateId: \"preview\"")
     assert host.contains("stateId: \"empty\"")
 

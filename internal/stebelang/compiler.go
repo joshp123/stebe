@@ -1,11 +1,13 @@
 package stebelang
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	stebe "github.com/joshp123/stebe"
 )
@@ -99,6 +101,80 @@ func prepare(compiler, source, work, output string) error {
 	return resolveContracts(source, work, output, deps)
 }
 
+// Check runs the strict fast prefix of `stebe build`:
+//  1. Compiler-backed Swift boundary guard (`swiftc -emit-imported-modules` allowlist + token scanner)
+//  2. `.proto` / `.textproto` contract resolution + Blood static & FlowIR model checks + Swift emission
+//  3. Fast `swiftc -typecheck` across emitted Swift + hand-written domain stores & adapters
+//
+// `stebe check` never reports OK on broken Swift expressions or invalid store calls, and states
+// explicitly that store/journey tests, native storyboard rendering, and optical auditing require `stebe build`.
+func Check(source string) error {
+	absSource, err := filepath.Abs(source)
+	if err != nil {
+		return err
+	}
+	if err := ValidateHandWrittenSwift(absSource); err != nil {
+		return err
+	}
+	compiler, err := compilerPath()
+	if err != nil {
+		return err
+	}
+
+	tmp, err := os.MkdirTemp("", "stebe-check-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+
+	work := filepath.Join(tmp, "work")
+	out := filepath.Join(tmp, "out")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	if err := prepare(compiler, absSource, work, out); err != nil {
+		return err
+	}
+
+	var buildStdout bytes.Buffer
+	cmd := exec.Command(compiler, "build", work, out)
+	cmd.Stdout = &buildStdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+
+	swiftDir := filepath.Join(out, "swift")
+	if _, statErr := os.Stat(filepath.Join(out, "Application.swift")); statErr == nil {
+		if err := copySource(out, swiftDir, "Application.swift"); err != nil {
+			return err
+		}
+	}
+	if err := stageHandWrittenSwift(absSource, swiftDir); err != nil {
+		return err
+	}
+
+	moduleName := ""
+	if rawName, rErr := os.ReadFile(filepath.Join(out, "product-name")); rErr == nil {
+		moduleName = strings.TrimSpace(string(rawName))
+	}
+	if moduleName == "" {
+		moduleName = "StebeApp"
+	}
+
+	fileCount, err := TypecheckApplicationSwift(moduleName, swiftDir)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("OK: static rules, FlowIR model check, and Swift typecheck passed (%d Swift files).\n", fileCount)
+	fmt.Println("Note: full store/journey tests, native storyboard rendering, and optical audit require `stebe build`.")
+	return nil
+}
+
 // Run uses the same resolved application data for checks, source queries and builds.
 func Run(verb string, args ...string) error {
 	runArgs := append([]string(nil), args...)
@@ -109,7 +185,10 @@ func Run(verb string, args ...string) error {
 	if len(runArgs) < inputs || (verb == "build" && len(runArgs) < 2) {
 		return fmt.Errorf("stebe-lang %s: missing required arguments", verb)
 	}
-	if verb == "check" || verb == "build" {
+	if verb == "check" {
+		return Check(runArgs[0])
+	}
+	if verb == "build" {
 		source, err := filepath.Abs(runArgs[0])
 		if err != nil {
 			return err

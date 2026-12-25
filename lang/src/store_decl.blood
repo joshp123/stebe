@@ -1,0 +1,301 @@
+namespace stebe
+
+// First-class typed `store` contract declarations in `.stebe`.
+// Decouples pure-Foundation domain stores from SwiftUI flows and emits standalone
+// Swift 6 typed-throw error enums so stores never reference generated FlowMachine types.
+
+pub struct StoreParam {
+    label: str, // "" when Swift unlabeled `_ name: Type`, else external label == name
+    name: Token,
+    ty: str,
+}
+
+pub struct StoreMember {
+    kind: str, // "query" | "command" | "request"
+    name: Token,
+    is_property: bool,
+    params: Vec<StoreParam>,
+    return_ty: str,
+    fails_cases: Vec<Token>,
+}
+
+pub struct StoreDecl {
+    exported: bool,
+    name: Token,
+    needs: Vec<Token>,
+    members: Vec<StoreMember>,
+}
+
+pub fn Parser.parse_store(mut p: Parser, exported: bool) -> StoreDecl fails { Problem } {
+    let name = p.expect_ident()?
+    let needs = Vec.new<Token>()
+    if p.eat("needs") {
+        p.expect("{")?
+        while !p.eat("}") {
+            needs.push(p.expect_ident()?)
+            let _ = p.eat(",")
+        }
+    }
+    p.expect("{")?
+    let members = Vec.new<StoreMember>()
+    while !p.eat("}") {
+        if p.at().text == ";" { p.reject_block_semi()?; continue }
+        let kw = p.expect_ident()?
+        if kw.text != "query" && kw.text != "command" && kw.text != "request" {
+            fail err_fix(kw.span, "E_PARSE",
+                "unexpected store member kind '${kw.text}' in store '${name.text}'",
+                "use `query`, `command`, or `request` inside a `store` declaration")
+        }
+        let mname = p.expect_ident()?
+        let is_property = false
+        let params = Vec.new<StoreParam>()
+        let return_ty = "Void"
+        let fails_cases = Vec.new<Token>()
+        if kw.text == "query" && p.eat(":") {
+            is_property = true
+            return_ty = p.parse_type_name()?
+        } else {
+            p.expect("(")?
+            while !p.eat(")") {
+                let lbl = ""
+                let pn = p.expect_ident()?
+                if pn.text == "_" {
+                    lbl = "_"
+                    pn = p.expect_ident()?
+                } else {
+                    lbl = pn.text.clone()
+                }
+                p.expect(":")?
+                let pty = p.parse_type_name()?
+                params.push(StoreParam { label: move lbl, name: move pn, ty: move pty })
+                if !p.eat(",") { p.expect(")")?; break }
+            }
+            if p.eat("->") {
+                return_ty = p.parse_type_name()?
+            }
+            if kw.text == "request" && p.eat("fails") {
+                p.expect("{")?
+                while !p.eat("}") {
+                    fails_cases.push(p.expect_ident()?)
+                    let _ = p.eat(",")
+                }
+            }
+        }
+        p.expect_semi()?
+        members.push(StoreMember {
+            kind: kw.text, name: move mname, is_property,
+            params: move params, return_ty: move return_ty, fails_cases: move fails_cases,
+        })
+    }
+    if members.is_empty() {
+        fail err_fix(name.span, "E_STORE",
+            "store '${name.text}' must declare at least one query, command, or request",
+            "declare the store's public `query`, `command`, and `request` surface")
+    }
+    StoreDecl { exported, name: move name, needs: move needs, members: move members }
+}
+
+pub fn fmt_store(mut w: FmtWriter, st: StoreDecl) {
+    w.flush_comments_to(st.name.span.line, 0)
+    let ex = if st.exported { "export " } else { "" }
+    let needs_part = ""
+    if !st.needs.is_empty() {
+        let ns = Vec.new<str>()
+        for n in st.needs { ns.push(n.text.clone()) }
+        needs_part = " needs { ${std.text.join(ns, ", ")} }"
+    }
+    w.out.push("${ex}store ${st.name.text}$needs_part {\n")
+    for m in st.members {
+        w.flush_comments_to(m.name.span.line, 1)
+        if m.is_property {
+            w.out.push("    ${m.kind} ${m.name.text}: ${m.return_ty};\n")
+        } else {
+            let ps = Vec.new<str>()
+            for p in m.params {
+                if p.label == "_" { ps.push("_ ${p.name.text}: ${p.ty}") }
+                else { ps.push("${p.name.text}: ${p.ty}") }
+            }
+            let line = "    ${m.kind} ${m.name.text}(${std.text.join(ps, ", ")})"
+            if m.return_ty != "Void" && !m.return_ty.is_empty() {
+                line.push(" -> ${m.return_ty}")
+            }
+            if !m.fails_cases.is_empty() {
+                let fcs = Vec.new<str>()
+                for fc in m.fails_cases { fcs.push(fc.text.clone()) }
+                line.push(" fails { ${std.text.join(fcs, ", ")} }")
+            }
+            line.push(";\n")
+            w.out.push(line)
+        }
+    }
+    w.out.push("}\n")
+}
+
+pub fn req_error_enum_name(req_name: str) -> str {
+    if req_name.is_empty() { return "RequestError" }
+    let c = req_name.byte(0)
+    let upper = if c >= 97 && c <= 122 {
+        let b = std.bytes.Bytes.new()
+        b.push_byte(c - 32)
+        if req_name.len() > 1 { b.push_str(req_name[1..req_name.len()]) }
+        try { b.to_str()? } catch { std.Malformed { .. } => req_name.clone() }
+    } else {
+        req_name.clone()
+    }
+    "${upper}Error"
+}
+
+pub fn emit_request_error_enum_swift(req_name: str, fails_cases: Vec<str>, vis: str, mut out: str) {
+    if fails_cases.is_empty() { return }
+    let ename = req_error_enum_name(req_name)
+    out.push("${vis}enum $ename: Error, Sendable, Equatable {\n")
+    for fc in fails_cases {
+        out.push("    case ${swift_ident(fc)}\n")
+    }
+    out.push("}\n\n")
+}
+
+priv fn find_store_by_name(modules: Vec<StebeModule>, name: str) -> Option<StoreDecl> {
+    for m in modules {
+        for st in m.stores {
+            if st.name.text == name { return .Some(st.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn split_dotted_member(expr: str) -> (str, str) {
+    let i = 0u64
+    while i < expr.len() {
+        if expr.byte(i) == 46 {
+            return (expr[0..i].clone(), expr[i + 1..expr.len()].clone())
+        }
+        i += 1
+    }
+    (expr.clone(), "")
+}
+
+pub fn check_stores(modules: Vec<StebeModule>, idx: SymbolIndex, mut errors: Vec<Problem>) {
+    for m in modules {
+        for st in m.stores {
+            for nd in st.needs {
+                let res = try { resolve_visible_symbol(idx, m, nd.text, "service", nd.span)? } catch {
+                    Problem { at, code, message, fix } => { errors.push(Problem { at, code, message, fix }); .None }
+                }
+                if res.is_none() {
+                    errors.push(err_fix(nd.span, "E_UNKNOWN_SERVICE",
+                        "store '${st.name.text}' needs unknown service '${nd.text}'",
+                        "declare `export service ${nd.text} { ... }` and import its module"))
+                }
+            }
+            let seen = Set.new<str>()
+            for mem in st.members {
+                if !seen.insert(mem.name.text.clone()) {
+                    errors.push(err_fix(mem.name.span, "E_DUP_STORE_MEMBER",
+                        "duplicate member '${mem.name.text}' in store '${st.name.text}'",
+                        "keep each query/command/request name unique inside store '${st.name.text}'"))
+                }
+            }
+        }
+    }
+
+    // Validate flow `emit store.<member>` and request bindings against declared store contracts.
+    for m in modules {
+        for f in m.flows {
+            let param_stores = Map.new<str, StoreDecl>()
+            for p in f.params {
+                if find_store_by_name(modules, p.ty) is .Some(st) {
+                    param_stores.insert(p.name.text.clone(), move st)
+                }
+            }
+            for act in f.actions {
+                if act.emit_effect.is_empty() { continue }
+                let pair = split_dotted_member(act.emit_effect)
+                if pair.1.is_empty() { continue }
+                if param_stores.lookup(pair.0) is .Some(st) {
+                    let ok = for mem in st.members {
+                        if mem.name.text == pair.1 && mem.kind == "command" { break true }
+                    } else { false }
+                    if !ok {
+                        errors.push(err_fix(act.name.span, "E_UNKNOWN_STORE_MEMBER",
+                            "action '${act.name.text}' emits '${act.emit_effect}' which is not a declared command on store '${st.name.text}'",
+                            "declare `command ${pair.1}(...);` inside `store ${st.name.text}`"))
+                    }
+                }
+            }
+            for al in f.alerts {
+                for btn in al.buttons {
+                    if btn.emit_effect.is_empty() { continue }
+                    let pair = split_dotted_member(btn.emit_effect)
+                    if pair.1.is_empty() { continue }
+                    if param_stores.lookup(pair.0) is .Some(st) {
+                        let ok = for mem in st.members {
+                            if mem.name.text == pair.1 && mem.kind == "command" { break true }
+                        } else { false }
+                        if !ok {
+                            errors.push(err_fix(btn.span, "E_UNKNOWN_STORE_MEMBER",
+                                "alert '${al.name.text}' emits '${btn.emit_effect}' which is not a declared command on store '${st.name.text}'",
+                                "declare `command ${pair.1}(...);` inside `store ${st.name.text}`"))
+                        }
+                    }
+                }
+            }
+            // Check request fails alignment if the flow uses a store declaring that request.
+            for req in f.requests {
+                for pk in param_stores.keys_view() {
+                    let .Some(st) = param_stores.lookup(pk) else { continue }
+                    for mem in st.members {
+                        if mem.kind != "request" || mem.name.text != req.name.text { continue }
+                        let st_fails = Set.new<str>()
+                        for fc in mem.fails_cases { let _ = st_fails.insert(fc.text.clone()) }
+                        let fl_fails = Set.new<str>()
+                        for fc in req.fails_cases { let _ = fl_fails.insert(fc.text.clone()) }
+                        for fc in req.fails_cases {
+                            if !st_fails.contains(fc.text) {
+                                errors.push(err_fix(fc.span, "E_STORE_REQUEST_MISMATCH",
+                                    "flow request '${req.name.text}' declares failure '${fc.text}' missing from store '${st.name.text}'",
+                                    "align `fails { ... }` between `store ${st.name.text}` and `flow ${f.name.text}`"))
+                            }
+                        }
+                        for fc in mem.fails_cases {
+                            if !fl_fails.contains(fc.text) {
+                                errors.push(err_fix(req.name.span, "E_STORE_REQUEST_MISMATCH",
+                                    "store '${st.name.text}' request '${req.name.text}' can fail with '${fc.text}' which flow '${f.name.text}' does not handle",
+                                    "add '${fc.text}' to `fails { ... }` and handle `on fail .${fc.text}` in `flow ${f.name.text}`"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn emit_store_contract_protocol_swift(file_path: str, st: StoreDecl, mut out: str) {
+    let vis = if st.exported { "public " } else { "internal " }
+    out.push("#sourceLocation(file: \"$file_path\", line: ${st.name.span.line})\n")
+    out.push("@MainActor\n${vis}protocol StebeStore_${st.name.text}: AnyObject {\n")
+    for mem in st.members {
+        if mem.is_property {
+            out.push("    var ${swift_ident(mem.name.text)}: ${mem.return_ty} { get }\n")
+        } else {
+            let ps = Vec.new<str>()
+            let pi = 0u64
+            for p in mem.params {
+                if p.label == "_" { ps.push("_ _p$pi: ${p.ty}") }
+                else { ps.push("${p.label} _p$pi: ${p.ty}") }
+                pi += 1
+            }
+            let ret = if mem.return_ty == "Void" || mem.return_ty.is_empty() { "" } else { " -> ${mem.return_ty}" }
+            if mem.kind == "request" {
+                let thr = if mem.fails_cases.is_empty() { "throws" } else { "throws(${req_error_enum_name(mem.name.text)})" }
+                out.push("    func ${swift_ident(mem.name.text)}(${std.text.join(ps, ", ")}) async $thr$ret\n")
+            } else {
+                out.push("    func ${swift_ident(mem.name.text)}(${std.text.join(ps, ", ")})$ret\n")
+            }
+        }
+    }
+    out.push("}\n")
+    out.push("extension ${st.name.text}: StebeStore_${st.name.text} {}\n")
+    out.push("#sourceLocation()\n\n")
+}

@@ -1,15 +1,7 @@
 import Foundation
 import Observation
 
-// Live and deterministic service implementations wired via `provide live` / `provide preview`.
-
-public struct LiveClock: Clock {
-    public init() {}
-
-    public func nowIso() -> String {
-        Date.now.ISO8601Format()
-    }
-}
+// Deterministic preview/in-memory service implementations. Live OS adapters live in Adapters/LiveAdapters.swift.
 
 public struct FixedClock: Clock {
     public let iso: String
@@ -23,40 +15,6 @@ public struct FixedClock: Clock {
     }
 }
 
-public struct FilePersistence: Persistence {
-    public let url: URL?
-
-    public init(url: URL? = FilePersistence.defaultPersistenceURL()) {
-        self.url = url
-    }
-
-    public static func defaultPersistenceURL() -> URL? {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return nil
-        }
-        let bundleId = Bundle.main.bundleIdentifier ?? "dev.stebe.sample.SyncUps"
-        return base.appendingPathComponent(bundleId, isDirectory: true).appendingPathComponent("syncups.json")
-    }
-
-    public func loadSyncUps() throws -> [SyncUp]? {
-        guard let url, FileManager.default.fileExists(atPath: url.path) else {
-            return nil
-        }
-        let data = try Data(contentsOf: url)
-        return try JSONDecoder().decode([SyncUp].self, from: data)
-    }
-
-    public func saveSyncUps(items: [SyncUp]) throws {
-        guard let url else { return }
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let data = try JSONEncoder().encode(items)
-        try data.write(to: url, options: .atomic)
-    }
-}
-
 public struct InMemoryPersistence: Persistence {
     public init() {}
 
@@ -65,6 +23,12 @@ public struct InMemoryPersistence: Persistence {
     }
 
     public func saveSyncUps(items: [SyncUp]) throws {}
+}
+
+public struct PreviewSystemSettings: SystemSettings {
+    public init() {}
+
+    public func openAppSettings() {}
 }
 
 // App-specific domain projections and pure-Foundation draft mutations on Protobuf types.
@@ -85,6 +49,13 @@ public extension SyncUp {
         isNew ? newTitle : LocalizedStringResource(stringLiteral: displayTitle)
     }
 
+    private func nextAttendeeId() -> String {
+        let existing = Set(attendees.map(\.id))
+        var n = attendees.count + 1
+        while existing.contains("\(id)-att-\(n)") { n += 1 }
+        return "\(id)-att-\(n)"
+    }
+
     mutating func deleteAttendees(_ offsets: IndexSet) {
         for index in offsets.sorted(by: >) {
             if attendees.indices.contains(index) {
@@ -92,12 +63,12 @@ public extension SyncUp {
             }
         }
         if attendees.isEmpty {
-            attendees.append(Attendee(id: UUID().uuidString, name: ""))
+            attendees.append(Attendee(id: nextAttendeeId(), name: ""))
         }
     }
 
     mutating func appendEmptyAttendee() {
-        attendees.append(Attendee(id: UUID().uuidString, name: ""))
+        attendees.append(Attendee(id: nextAttendeeId(), name: ""))
     }
 }
 
@@ -115,21 +86,28 @@ public final class SyncUpsStore {
     public var loadErrorMessage: String = "The data couldn't be read because it isn't in the correct format."
     public var persistenceErrorMessage: String? = nil
     public var speakerIndexBySyncUpId: [String: Int] = [:]
+    public var settingsOpenCount: Int = 0
+    private let fallbackCatalog: SyncUpsCatalog
     private let clock: any Clock
     private let persistence: any Persistence
+    private let systemSettings: any SystemSettings
 
     public init(
-        catalog: SyncUpsCatalog = StebeSample_defaultSyncUps.value,
+        catalog: SyncUpsCatalog? = nil,
         clock: any Clock,
-        persistence: any Persistence
+        persistence: any Persistence,
+        systemSettings: any SystemSettings = PreviewSystemSettings()
     ) {
+        let seed = catalog ?? SyncUpsCatalog(syncUps: [])
+        self.fallbackCatalog = seed
         self.clock = clock
         self.persistence = persistence
+        self.systemSettings = systemSettings
         do {
             if let loaded = try persistence.loadSyncUps() {
                 self.syncUps = loaded
             } else {
-                self.syncUps = catalog.syncUps
+                self.syncUps = seed.syncUps
             }
         } catch {
             // Never silently replace unreadable saved data with samples.
@@ -151,7 +129,7 @@ public final class SyncUpsStore {
         }
     }
 
-    public func reloadSyncUps() async throws {
+    public func reloadSyncUps() async throws(ReloadSyncUpsError) {
         do {
             if let loaded = try persistence.loadSyncUps() {
                 syncUps = loaded
@@ -160,31 +138,12 @@ public final class SyncUpsStore {
         } catch {
             hasLoadError = true
             loadErrorMessage = "Saved sync-ups could not be read: \(error.localizedDescription)"
-            throw error
+            throw ReloadSyncUpsError.failed
         }
     }
 
     public func syncUp(id: String) -> SyncUp? {
         syncUps.first(where: { $0.id == id })
-    }
-
-    public var sampleSyncUp: SyncUp {
-        guard let first = syncUps.first else {
-            preconditionFailure("SyncUpsStore requires canonical sample sync-ups from default_syncups.textproto")
-        }
-        return first
-    }
-
-    public var sampleSyncUpId: String {
-        sampleSyncUp.id
-    }
-
-    public var sampleMeetingRef: SyncUpMeetingRef {
-        let host = syncUps.first(where: { !$0.meetings.isEmpty }) ?? sampleSyncUp
-        guard let meeting = host.meetings.first else {
-            preconditionFailure("SyncUpsStore requires a canonical sample meeting from default_syncups.textproto")
-        }
-        return SyncUpMeetingRef(syncUpId: host.id, meetingId: meeting.id)
     }
 
     public func meetingRef(syncUpId: String, meetingId: String) -> SyncUpMeetingRef {
@@ -195,13 +154,29 @@ public final class SyncUpsStore {
         syncUp(id: ref.syncUpId)?.meetings.first(where: { $0.id == ref.meetingId })
     }
 
+    private var nextGeneratedId: Int = 1
+
+    private func nextId(_ prefix: String) -> String {
+        while true {
+            let candidate = "\(prefix)-\(nextGeneratedId)"
+            nextGeneratedId += 1
+            let exists = syncUps.contains(where: { s in
+                s.id == candidate
+                    || s.attendees.contains(where: { $0.id == candidate })
+                    || s.meetings.contains(where: { $0.id == candidate })
+            })
+            if !exists { return candidate }
+        }
+    }
+
     public func beginNewSyncUp() -> SyncUp {
-        SyncUp(
-            id: UUID().uuidString,
+        let syncId = nextId("syncup")
+        return SyncUp(
+            id: syncId,
             title: "",
             durationMinutes: 5,
             theme: .bubblegum,
-            attendees: [Attendee(id: UUID().uuidString, name: "")],
+            attendees: [Attendee(id: nextId("att"), name: "")],
             meetings: []
         )
     }
@@ -214,7 +189,7 @@ public final class SyncUpsStore {
     public func prepareEditDraft(_ syncUp: SyncUp) -> SyncUp {
         var draft = syncUp
         if draft.attendees.isEmpty {
-            draft.attendees = [Attendee(id: UUID().uuidString, name: "")]
+            draft.attendees = [Attendee(id: nextId("att"), name: "")]
         }
         return draft
     }
@@ -223,7 +198,7 @@ public final class SyncUpsStore {
         var cleaned = draft
         cleaned.attendees.removeAll { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if cleaned.attendees.isEmpty {
-            cleaned.attendees = [Attendee(id: UUID().uuidString, name: "")]
+            cleaned.attendees = [Attendee(id: nextId("att"), name: "")]
         }
         return cleaned
     }
@@ -259,7 +234,7 @@ public final class SyncUpsStore {
     }
 
     public func loadSampleData() {
-        syncUps = StebeSample_defaultSyncUps.value.syncUps
+        syncUps = fallbackCatalog.syncUps
         speakerIndexBySyncUpId = [:]
         hasLoadError = false
         _ = persistIfConfigured()
@@ -268,7 +243,7 @@ public final class SyncUpsStore {
     public func saveMeeting(for syncUpId: String) {
         guard let idx = syncUps.firstIndex(where: { $0.id == syncUpId }) else { return }
         let m = Meeting(
-            id: UUID().uuidString,
+            id: nextId("meeting"),
             dateIso: clock.nowIso(),
             transcript: "Recorded sync-up for \(syncUps[idx].displayTitle)."
         )
@@ -326,5 +301,26 @@ public final class SyncUpsStore {
         return Duration.seconds(max(totalSeconds - elapsed, 0))
     }
 
-    public func openSettings() {}
+    public func openSettings() {
+        settingsOpenCount += 1
+        systemSettings.openAppSettings()
+    }
 }
+
+#if STEBE_EXPORT_HOST || STEBE_JOURNEY_TEST
+public extension SyncUpsStore {
+    var sampleSyncUp: SyncUp {
+        syncUps.first ?? beginNewSyncUp()
+    }
+
+    var sampleSyncUpId: String {
+        sampleSyncUp.id
+    }
+
+    var sampleMeetingRef: SyncUpMeetingRef {
+        let host = syncUps.first(where: { !$0.meetings.isEmpty }) ?? sampleSyncUp
+        let meetingId = host.meetings.first?.id ?? "meeting-sample"
+        return SyncUpMeetingRef(syncUpId: host.id, meetingId: meetingId)
+    }
+}
+#endif

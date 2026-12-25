@@ -22,12 +22,14 @@ app Flighty {
     sheet proUpgrade(accountLabel: String) -> FlightyProSheet;
 
     provide live {
+        seed: defaultFlights;
         Clock.Live;
         Persistence.File;
         FlightFeed.Live;
     }
 
     provide preview {
+        seed: defaultFlights;
         Clock.Fixed("2026-12-25T11:30:00Z");
         Persistence.InMemory;
         FlightFeed.Preview;
@@ -49,6 +51,8 @@ app Flighty {
     journey quickLookupAndErrorRecovery from flights using preview {
         tap openQuickLookup;
         capture quickLookupScreen;
+        tap lookupFlight;
+        tap cancelLookup;
         tap lookupFlight;
         reply lookupFlight(notFound);
         capture lookupErrorScreen;

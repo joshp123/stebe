@@ -53,7 +53,7 @@ export component QuickLookupScreen(
             .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: radius.card, style: .continuous)
-                    .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                    .strokeBorder(color.borderSubtle, lineWidth: 1);
             }
         }
         slot quickPicks {
@@ -71,7 +71,7 @@ export component QuickLookupScreen(
                         .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
-                                .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                                .strokeBorder(color.borderSubtle, lineWidth: 1);
                         }
                     }
                     .buttonStyle(.plain);
@@ -143,14 +143,16 @@ export component LookupErrorScreen(
     }
 }
 
-export component FlightLoadingScreen requires {
+export component FlightLoadingScreen(onCancel: effect()) requires {
     slot spinner;
 } {
     slot spinner {
         VStack(spacing: space.gutter) {
             ProgressView();
             Text(FlightsCopy.lookingUpTitle).role(statusMutedCenter);
+            Button(FlightsCopy.cancelLabel, action: onCancel).role(secondaryActionButton);
         }
+        .padding(space.section)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(color.ground);
     }

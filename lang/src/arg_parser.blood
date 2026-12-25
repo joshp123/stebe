@@ -42,8 +42,10 @@ pub fn Parser.parse_view_arg(mut p: Parser) -> ViewArg fails { Problem } {
     }
     if p.eat("[") {
         let items = Vec.new<str>()
+        let sub_raw = false
         while !p.eat("]") {
             let s = p.parse_view_arg()?
+            if s.is_raw { sub_raw = true }
             let sv = if p.for_fmt {
                 if s.is_raw { "raw(${s.expr})" } else { s.expr }
             } else {
@@ -57,7 +59,7 @@ pub fn Parser.parse_view_arg(mut p: Parser) -> ViewArg fails { Problem } {
         }
         return ViewArg {
             label: move label, expr: "[${std.text.join(items, ", ")}]", root_ident: "", span: start.span,
-            is_string_lit: false, is_hex_lit: false, is_number_lit: false, is_raw: false,
+            is_string_lit: false, is_hex_lit: false, is_number_lit: false, is_raw: sub_raw,
             is_action: false, action_target: "", action_arg: "", action_dismiss: false,
         }
     }
@@ -154,10 +156,12 @@ pub fn Parser.parse_view_arg(mut p: Parser) -> ViewArg fails { Problem } {
     let sub_num = false
     let sub_str = false
     let sub_hex = false
+    let sub_raw = false
     if p.eat("(") {
         let sub = Vec.new<str>()
         while !p.eat(")") {
             let s = p.parse_view_arg()?
+            if s.is_raw { sub_raw = true }
             if !s.is_raw {
                 if s.is_number_lit { sub_num = true }
                 if s.is_string_lit { sub_str = true }
@@ -179,7 +183,7 @@ pub fn Parser.parse_view_arg(mut p: Parser) -> ViewArg fails { Problem } {
     }
     ViewArg {
         label: move label, expr: move expr, root_ident: move path.1, span: path.2,
-        is_string_lit: sub_str, is_hex_lit: sub_hex, is_number_lit: sub_num, is_raw: false,
+        is_string_lit: sub_str, is_hex_lit: sub_hex, is_number_lit: sub_num, is_raw: sub_raw,
         is_action: false, action_target: "", action_arg: "", action_dismiss: false,
     }
 }

@@ -4,6 +4,7 @@ pub struct CompiledProject {
     modules: Vec<StebeModule>,
     index: SymbolIndex,
     design: DesignTable,
+    flow_irs: Vec<FlowIR>,
 }
 
 fn parse_project(dir: str) -> Vec<StebeModule> needs { std.sys.Fs } fails { ProblemList, std.sys.IoError, std.Malformed } {
@@ -39,7 +40,7 @@ fn parse_project(dir: str) -> Vec<StebeModule> needs { std.sys.Fs } fails { Prob
 
 pub fn load_project_dir(dir: str) -> CompiledProject needs { std.sys.Fs } fails { ProblemList, std.sys.IoError, std.Malformed } {
     let modules = parse_project(dir)?
-    bind_contracts(mut modules, std.path.join(dir, ".stebe-contracts"))?
+    bind_contracts(mut modules, std.path.join(dir, ".stebe-contracts"), dir)?
     compile_modules_all(move modules)?
 }
 
@@ -62,12 +63,13 @@ pub fn compile_modules_all(move modules: Vec<StebeModule>) -> CompiledProject fa
             .None
         }
     }
-    check_flows_and_apps(modules, idx, mut errors)
+    check_sample_relational_integrity(modules, mut errors)
+    check_stores(modules, idx, mut errors)
     let wired_edges = extract_wired_controls(modules)
-    for m in modules {
-        for f in m.flows {
-            check_wired_actions_for_flow(f, "${m.name.text}.${f.name.text}", wired_edges, mut errors)
-        }
+    let flow_irs = lower_project_flow_irs(modules, wired_edges)
+    check_flows_and_apps(modules, idx, flow_irs, mut errors)
+    for ir in flow_irs {
+        check_wired_actions_for_flow(ir, mut errors)
     }
     check_call_signatures(modules, idx, mut errors)
     if design_opt is .Some(dref) {
@@ -82,7 +84,7 @@ pub fn compile_modules_all(move modules: Vec<StebeModule>) -> CompiledProject fa
         one.push(err(span_of("", 1, 1), "E_INTERNAL", "missing design table"))
         fail ProblemList { items: move one }
     }
-    CompiledProject { modules: move modules, index: move idx, design: move design }
+    CompiledProject { modules: move modules, index: move idx, design: move design, flow_irs: move flow_irs }
 }
 
 pub fn main() -> u8 {
@@ -184,6 +186,8 @@ pub fn main() -> u8 {
                 let out_dir = args[2]
                 let swift_dir = std.path.join(out_dir, "swift")
                 std.sys.Fs.make_dir_all(swift_dir)?
+                let machines_swift = emit_all_flow_machines_swift(proj.modules, proj.flow_irs)
+                std.sys.write_text(std.path.join(swift_dir, "FlowMachines.swift"), machines_swift)?
                 for m in proj.modules {
                     let swift_code = emit_module_swift(m, proj.modules, variant)
                     std.sys.write_text(std.path.join(swift_dir, "${m.name.text}.swift"), swift_code)?
@@ -199,6 +203,8 @@ pub fn main() -> u8 {
                         std.sys.write_text(std.path.join(out_dir, "Application.swift"), entry)?
                         let host = emit_storyboard_host(app, m, proj.modules)
                         std.sys.write_text(std.path.join(out_dir, "StebeStoryboardHost.swift"), host)?
+                        let jrunner = emit_journey_runner_swift(app, m, proj.modules, proj.flow_irs)
+                        std.sys.write_text(std.path.join(out_dir, "StebeJourneyRunner.swift"), jrunner)?
                         std.sys.write_text(std.path.join(out_dir, "product-name"), app.name.text)?
                     }
                 }

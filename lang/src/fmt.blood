@@ -30,8 +30,8 @@ pub fn format_stebe_source(file: str, src: str) -> str fails { Problem } {
     let i = 0u64
     while i < order.len() {
         let d = order[i]
-        let prev_is_sample = i > 0 && order[i - 1].kind == "sample"
-        if !(d.kind == "sample" && prev_is_sample) {
+        let prev_same_group = i > 0 && ((order[i - 1].kind == "sample" && d.kind == "sample") || (order[i - 1].kind == "motion" && d.kind == "motion"))
+        if !prev_same_group {
             w.out.push("\n")
         }
         emit_decl_ref(mut w, m, d)
@@ -49,10 +49,12 @@ priv fn collect_decl_order(m: StebeModule) -> Vec<DeclRef> {
     let i = 0u64
     while i < m.sample_imports.len() { refs.push(DeclRef { line: m.sample_imports[i].name.span.line, col: m.sample_imports[i].name.span.column, kind: "sample", idx: i }); i += 1 }
     i = 0; while i < m.tokens_decls.len() { refs.push(DeclRef { line: m.tokens_decls[i].span.line, col: m.tokens_decls[i].span.column, kind: "tokens", idx: i }); i += 1 }
+    i = 0; while i < m.motions.len() { refs.push(DeclRef { line: m.motions[i].name.span.line, col: m.motions[i].name.span.column, kind: "motion", idx: i }); i += 1 }
     i = 0; while i < m.palettes.len() { refs.push(DeclRef { line: m.palettes[i].name.span.line, col: m.palettes[i].name.span.column, kind: "palette", idx: i }); i += 1 }
     i = 0; while i < m.roles.len() { refs.push(DeclRef { line: m.roles[i].name.span.line, col: m.roles[i].name.span.column, kind: "role", idx: i }); i += 1 }
     i = 0; while i < m.copies.len() { refs.push(DeclRef { line: m.copies[i].name.span.line, col: m.copies[i].name.span.column, kind: "copy", idx: i }); i += 1 }
     i = 0; while i < m.services.len() { refs.push(DeclRef { line: m.services[i].name.span.line, col: m.services[i].name.span.column, kind: "service", idx: i }); i += 1 }
+    i = 0; while i < m.stores.len() { refs.push(DeclRef { line: m.stores[i].name.span.line, col: m.stores[i].name.span.column, kind: "store", idx: i }); i += 1 }
     i = 0; while i < m.components.len() { refs.push(DeclRef { line: m.components[i].name.span.line, col: m.components[i].name.span.column, kind: "component", idx: i }); i += 1 }
     i = 0; while i < m.variants.len() { refs.push(DeclRef { line: m.variants[i].name.span.line, col: m.variants[i].name.span.column, kind: "variant", idx: i }); i += 1 }
     i = 0; while i < m.flows.len() { refs.push(DeclRef { line: m.flows[i].name.span.line, col: m.flows[i].name.span.column, kind: "flow", idx: i }); i += 1 }
@@ -82,6 +84,8 @@ priv fn emit_decl_ref(mut w: FmtWriter, m: StebeModule, d: DeclRef) {
         w.out.push("${ex}sample ${s.name.text}: ${s.message_name.text} from \"${s.rel_path.text}\";\n")
     } else if d.kind == "tokens" {
         fmt_tokens(mut w, m.tokens_decls[d.idx])
+    } else if d.kind == "motion" {
+        fmt_motion(mut w, m.motions[d.idx])
     } else if d.kind == "palette" {
         fmt_palette(mut w, m.palettes[d.idx])
     } else if d.kind == "role" {
@@ -90,6 +94,8 @@ priv fn emit_decl_ref(mut w: FmtWriter, m: StebeModule, d: DeclRef) {
         fmt_copy(mut w, m.copies[d.idx])
     } else if d.kind == "service" {
         fmt_service(mut w, m.services[d.idx])
+    } else if d.kind == "store" {
+        fmt_store(mut w, m.stores[d.idx])
     } else if d.kind == "component" {
         fmt_component(mut w, m.components[d.idx])
     } else if d.kind == "variant" {

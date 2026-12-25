@@ -71,6 +71,7 @@ export flow MeetingsMainFlow(items: [MeetingItem], onSave: effect(MeetingItem), 
         rel_path: "meetings.proto",
         package_name: "meetings.v1",
         enums: Vec.new<str>(),
+        enum_decls: Vec.new<ProtoEnumDecl>(),
         messages: [ProtoMessageDecl { name: "MeetingItem", fields: ["id", "title"] }],
     })
     bmods.push(move edit_mod)
@@ -97,9 +98,9 @@ export flow MeetingsMainFlow(items: [MeetingItem], onSave: effect(MeetingItem), 
     assert imp_act_q.contains("(2 direct callers)")
     assert imp_act.contains("SwipeAction EditCopy.edit")
 
-    // 2. Parameterized alert emits presenting: alert_deleteConfirm and passes meetingId to onDelete!
+    // 2. Parameterized alert emits presenting: machine.alertPayload_deleteConfirm and passes meetingId to onDelete!
     let sw = emit_module_swift(bproj.modules[1], bproj.modules, "base")
-    assert sw.contains("presenting: alert_deleteConfirm")
+    assert sw.contains("presenting: machine.alertPayload_deleteConfirm")
     assert sw.contains("onDelete(meetingId)")
 
     // 3. Rewiring Edit button on detail to requestDelete without updating action decl -> E_UNWIRED_ACTION!

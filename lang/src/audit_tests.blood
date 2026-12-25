@@ -93,6 +93,7 @@ app NotesRoot {
     model NotesModel;
     appearance dark;
     root -> NotesFlow(items: model.items, onDelete: model.deleteNote);
+    provide preview {}
 }
 "#
     let rmods = Vec.new<StebeModule>()
@@ -100,9 +101,11 @@ app NotesRoot {
     rmods.push(parse_module("RichApp.stebe", rich)?)
     let rproj = compile_modules(move rmods)?
     let rswift = emit_module_swift(rproj.modules[1], rproj.modules, "base")
-    assert rswift.contains("case detail(NoteItem)")
+    let rmach = emit_all_flow_machines_swift(rproj.modules, rproj.flow_irs)
+    assert rmach.contains("case detail(NoteItem)")
+    assert rmach.contains("case alert_confirmDel")
     assert rswift.contains("NavigationStack")
-    assert rswift.contains(".alert(RichCopy.ttl, isPresented: $$alert_confirmDel)")
+    assert rswift.contains(".alert(RichCopy.ttl, isPresented: Binding(get: { if case .alert_confirmDel = machine.activeModal")
     assert rswift.contains("self._query = State(initialValue: \"\")")
     assert !rswift.contains("@Environment(\\.dismiss) private var dismiss")
     assert rswift.contains(".preferredColorScheme(.dark)")
@@ -260,16 +263,17 @@ export flow TasksNavFlow(items: [TaskItem], onClear: effect()) navigation: stack
     mods.push(parse_module("V4Native.stebe", v4)?)
     let proj = compile_modules(move mods)?
     let sw = emit_module_swift(proj.modules[0], proj.modules, "base")
+    let mach = emit_all_flow_machines_swift(proj.modules, proj.flow_irs)
     assert sw.contains("Color.accentColor")
     assert sw.contains("Font.system(.largeTitle, design: .rounded, weight: .bold)")
     assert sw.contains("LocalizedStringResource = \"Tasks\"")
     assert sw.contains("@Binding public var title: String")
     assert sw.contains("onSave(title); dismiss()")
-    assert sw.contains("public enum Route: Hashable, Sendable")
-    assert sw.contains("NavigationStack(path: $$path)")
+    assert mach.contains("public enum Route: Hashable, Sendable")
+    assert sw.contains("NavigationStack(path: Binding(get: { machine.path }, set: { machine.syncPath($$0) }))")
     assert sw.contains("NavigationLink(value: Route.detail(it))")
     assert sw.contains(".confirmationDialog(V4Copy.clearTitle")
-    assert sw.contains("if !path.isEmpty { path.removeLast() }")
+    assert mach.contains("if !path.isEmpty { path.removeLast() }")
     assert sw.contains(".buttonStyle(.glassProminent)")
     assert !sw.contains("Group {")
 

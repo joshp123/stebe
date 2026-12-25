@@ -631,3 +631,7 @@ for entry in manifest {
 }
 try renderRedlineSheet(audits, cols: cols, destPath: outPng)
 print("OPTICAL REDLINE COMPLETE: \(audits.count) screens (\(skippedNoPng) variants without reference PNG skipped), \(totalErrors) errors, \(totalWarns) warnings -> \(outPng)")
+if totalErrors > 0 {
+    fputs("error[E_OPTICAL_REDLINE]: optical audit failed with \(totalErrors) error(s) across \(audits.count) screen(s); inspect layout.txt and \(outPng)\n", stderr)
+    exit(1)
+}

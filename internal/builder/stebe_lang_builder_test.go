@@ -80,6 +80,12 @@ func TestStebeLangNativeOnlyPipelineBypassesLegacyAnalyzerAndServesPNG(t *testin
 	if err := os.WriteFile(filepath.Join(appDir, "Demo.stebe"), []byte("module DemoFlow\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(appDir, "Tests"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "Tests", "ExerciseDemo.swift"), []byte("import Foundation\n@main struct ExerciseDemo { static func main() { print(\"PASS: ExerciseDemo\") } }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Write fixture app_graph.pb that our stub STEBE_LANG compiler will emit.
 	graphFixturePath := filepath.Join(root, "fixture_app_graph.pb")
@@ -287,4 +293,215 @@ EOF
 		t.Fatalf("GET native PNG failed: err=%v status=%v", err, pngResp)
 	}
 	pngResp.Body.Close()
+}
+
+func TestOpticalRedlineErrorsFailStebeBuildAndPreserveArtifacts(t *testing.T) {
+	root := t.TempDir()
+	appDir := filepath.Join(root, "BrokenOpticalApp")
+	if err := os.MkdirAll(filepath.Join(appDir, "Tests"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "Demo.stebe"), []byte("module DemoFlow\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "Tests", "ExerciseDemo.swift"), []byte("import Foundation\n@main struct ExerciseDemo { static func main() {} }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	graphFixturePath := filepath.Join(root, "fixture_app_graph.pb")
+	if err := os.WriteFile(graphFixturePath, buildMinimalAppGraphPB(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stubCompiler := filepath.Join(root, "fake-stebe-lang.sh")
+	compilerScript := `#!/usr/bin/env bash
+set -euo pipefail
+verb="$1"
+if [[ "$verb" == "dependencies" ]]; then
+    echo '{"Schemas":[],"Samples":[]}'
+    exit 0
+fi
+if [[ "$verb" == "build" ]]; then
+    out="$3"
+    mkdir -p "$out/swift"
+    printf 'DemoApp' > "$out/product-name"
+    cp ` + "`" + `printf '%q' "` + graphFixturePath + `"` + "`" + ` "$out/app_graph.pb"
+    printf 'STEBE MAP\n' > "$out/map.txt"
+    cat > "$out/Application.swift" <<'EOF'
+import SwiftUI
+@main struct DemoAppApplication: App {
+    var body: some Scene { WindowGroup { Text("Demo") } }
+}
+EOF
+    cat > "$out/swift/DemoView.swift" <<'EOF'
+import SwiftUI
+struct DemoView: View { var body: some View { Text("Hello") } }
+EOF
+    cat > "$out/StebeStoryboardHost.swift" <<'EOF'
+// Export-only storyboard host
+EOF
+    exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(stubCompiler, []byte(compilerScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEBE_LANG", stubCompiler)
+
+	pngFixture := filepath.Join(root, "sample.png")
+	writeTinySolidPNG(t, pngFixture, 402, 874, color.RGBA{R: 245, G: 246, B: 250, A: 255})
+
+	// Storyboard emits a truncated label + sub-44pt interactive button -> optical_redline MUST exit 1!
+	stubStoryboard := filepath.Join(root, "fake-broken-storyboard.sh")
+	storyboardScript := `#!/usr/bin/env bash
+set -euo pipefail
+out_dir="$3"
+mkdir -p "$out_dir/renders"
+stem="DemoMainFlow.home__defaultWorld__iphone-17-pro__light__default__defaultWorld"
+cp "` + pngFixture + `" "$out_dir/renders/${stem}.reference.png"
+cat > "$out_dir/renders/${stem}.element_boxes.json" <<'EOF'
+{
+  "appearance": "light",
+  "device_profile_id": "iphone-17-pro",
+  "dynamic_type_size": "default",
+  "elements": [
+    {
+      "corner_radius_pt": 0,
+      "design_token_names": [],
+      "font_size_pt": 17,
+      "frame_pt": { "height": 20, "width": 20, "x": 20, "y": 120 },
+      "horizontal_alignment_mode": "leading",
+      "intrinsic_text_width_pt": 90,
+      "is_interactive": true,
+      "is_text_truncated": true,
+      "node_id": "tiny-truncated-btn",
+      "parent_node_id": "",
+      "rendered_text": "Save…",
+      "swift_component_name": "UIButton",
+      "text_source_kind": "ELEMENT_TEXT_SOURCE_KIND_SCENARIO_DATA",
+      "visual_origin": "ELEMENT_VISUAL_ORIGIN_NATIVE_APPLE_CONTROL"
+    }
+  ],
+  "logical_height_pt": 874,
+  "logical_width_pt": 402,
+  "scenario_id": "defaultWorld",
+  "screen_site_id": "DemoMainFlow.home",
+  "state_id": "defaultWorld"
+}
+EOF
+cat > "$out_dir/renders/render_manifest.json" <<EOF
+[
+  {
+    "appearance": "light",
+    "device_profile_id": "iphone-17-pro",
+    "dynamic_type_size": "default",
+    "element_boxes_json_path": "${stem}.element_boxes.json",
+    "fragment_html_path": "",
+    "reference_png_path": "${stem}.reference.png",
+    "scenario_id": "defaultWorld",
+    "screen_site_id": "DemoMainFlow.home",
+    "state_id": "defaultWorld"
+  }
+]
+EOF
+`
+	if err := os.WriteFile(stubStoryboard, []byte(storyboardScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	outDir := filepath.Join(root, "out-optical-fail")
+	_, err := builder.BuildApplicationArtifacts(builder.BuildApplicationOptions{
+		AppDirectory:       appDir,
+		OutputDirectory:    outDir,
+		SkipRender:         false,
+		ExporterScriptPath: stubStoryboard,
+	})
+	if err == nil {
+		t.Fatalf("expected BuildApplicationArtifacts to fail when optical_redline detects errors")
+	}
+	if !strings.Contains(err.Error(), "E_OPTICAL_REDLINE") {
+		t.Fatalf("expected E_OPTICAL_REDLINE error, got:\n%v", err)
+	}
+
+	// Both layout.txt and layout.png must be preserved in --out even though the build failed!
+	layoutTxt, rErr := os.ReadFile(filepath.Join(outDir, "layout.txt"))
+	if rErr != nil {
+		t.Fatalf("expected layout.txt to be preserved in %s on failure: %v", outDir, rErr)
+	}
+	if !strings.Contains(string(layoutTxt), "TEXT_TRUNCATED") || !strings.Contains(string(layoutTxt), "SMALL_HIT_TARGET") {
+		t.Fatalf("expected preserved layout.txt to contain optical error codes, got:\n%s", string(layoutTxt))
+	}
+	if info, sErr := os.Stat(filepath.Join(outDir, "layout.png")); sErr != nil || info.Size() == 0 {
+		t.Fatalf("expected non-empty layout.png to be preserved in %s on failure: err=%v", outDir, sErr)
+	}
+}
+
+func TestBuildFailsWithoutVerificationUnlessExplicitlyAllowed(t *testing.T) {
+	root := t.TempDir()
+	appDir := filepath.Join(root, "NoTestsApp")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "Demo.stebe"), []byte("module DemoFlow\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	graphFixturePath := filepath.Join(root, "fixture_app_graph.pb")
+	if err := os.WriteFile(graphFixturePath, buildMinimalAppGraphPB(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stubCompiler := filepath.Join(root, "fake-stebe-lang.sh")
+	compilerScript := `#!/usr/bin/env bash
+set -euo pipefail
+verb="$1"
+if [[ "$verb" == "dependencies" ]]; then
+    echo '{"Schemas":[],"Samples":[]}'
+    exit 0
+fi
+if [[ "$verb" == "build" ]]; then
+    out="$3"
+    mkdir -p "$out/swift"
+    printf 'DemoApp' > "$out/product-name"
+    cp ` + "`" + `printf '%q' "` + graphFixturePath + `"` + "`" + ` "$out/app_graph.pb"
+    cat > "$out/Application.swift" <<'EOF'
+import SwiftUI
+@main struct DemoAppApplication: App {
+    var body: some Scene { WindowGroup { Text("Demo") } }
+}
+EOF
+    cat > "$out/swift/DemoView.swift" <<'EOF'
+import SwiftUI
+struct DemoView: View { var body: some View { Text("Hello") } }
+EOF
+    exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(stubCompiler, []byte(compilerScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEBE_LANG", stubCompiler)
+
+	_, err := builder.BuildApplicationArtifacts(builder.BuildApplicationOptions{
+		AppDirectory:    appDir,
+		OutputDirectory: filepath.Join(root, "out-fail"),
+		SkipRender:      true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "E_MISSING_VERIFICATION") {
+		t.Fatalf("expected E_MISSING_VERIFICATION without Tests/ or StebeJourneyRunner.swift, got: %v", err)
+	}
+
+	res, err := builder.BuildApplicationArtifacts(builder.BuildApplicationOptions{
+		AppDirectory:    appDir,
+		OutputDirectory: filepath.Join(root, "out-optout"),
+		SkipRender:      true,
+		AllowUnverified: true,
+	})
+	if err != nil {
+		t.Fatalf("expected AllowUnverified=true to pass, got: %v", err)
+	}
+	if !res.RenderSkipped {
+		t.Fatalf("expected RenderSkipped=true")
+	}
 }

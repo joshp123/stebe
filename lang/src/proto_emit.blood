@@ -109,6 +109,7 @@ pub fn encode_graph_protobuf(
         pb_string(mut mb, 2, m.file_path)
         pb_uint64(mut mb, 3, m.line_count)
         for imp in m.imports { pb_string(mut mb, 4, imp.text) }
+        for mt in m.motions { if mt.exported { pb_string(mut mb, 5, mt.name.text) } }
         for pal in m.palettes { if pal.exported { pb_string(mut mb, 5, pal.name.text) } }
         for r in m.roles { if r.exported { pb_string(mut mb, 5, r.name.text) } }
         for svc in m.services { if svc.exported { pb_string(mut mb, 5, svc.name.text) } }
@@ -165,7 +166,18 @@ pub fn encode_graph_protobuf(
             pb_string(mut fb, 2, m.name.text)
             pb_bool(mut fb, 3, f.exported)
             if !f.states.is_empty() { pb_string(mut fb, 4, f.states[0].name.text) }
-            for s in f.states { pb_string(mut fb, 5, s.name.text) }
+            for s in f.states {
+                pb_string(mut fb, 5, s.name.text)
+                if s.after_ms > 0 {
+                    let tb = std.bytes.Bytes.new()
+                    pb_string(mut tb, 1, "timeout_${s.name.text}")
+                    pb_string(mut tb, 2, "timeout")
+                    pb_string(mut tb, 3, s.name.text)
+                    pb_string(mut tb, 4, s.after_target.text)
+                    pb_uint64(mut tb, 6, s.name.span.line)
+                    pb_msg(mut fb, 6, tb)
+                }
+            }
             for act in f.actions {
                 let tb = std.bytes.Bytes.new()
                 let ev_pre = if act.is_event { "event_" } else { "" }
@@ -252,10 +264,11 @@ pub fn encode_graph_protobuf(
     for m in modules {
         for a in m.apps {
             for pb in a.provides {
-                if pb.env_name.text == "live" { continue }
-                if build_provided_model_expr(a, pb.env_name.text) is .Some(pexpr) {
+                let wname = pb.world_name()
+                if wname == "live" { continue }
+                if build_provided_model_expr(a, wname) is .Some(pexpr) {
                     let wb = std.bytes.Bytes.new()
-                    pb_string(mut wb, 1, pb.env_name.text)
+                    pb_string(mut wb, 1, wname)
                     pb_string(mut wb, 2, pexpr)
                     pb_msg(mut root, 7, wb)
                 }

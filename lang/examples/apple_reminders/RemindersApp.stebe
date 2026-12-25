@@ -15,11 +15,18 @@ app AppleReminders {
     sheet addList(draft: ReminderList) -> AddListSheet;
 
     provide live {
+        seed: defaultReminders;
         Clock.Live;
         Persistence.File;
     }
 
     provide preview {
+        seed: defaultReminders;
+        Clock.Fixed("2026-12-25T09:41:00Z");
+        Persistence.InMemory;
+    }
+
+    provide preview "empty" {
         Clock.Fixed("2026-12-25T09:41:00Z");
         Persistence.InMemory;
     }
@@ -75,5 +82,12 @@ app AppleReminders {
         capture loadErrorScreen;
         tap loadSampleData;
         capture overviewRecovered;
+    }
+
+    journey emptyWorldOverview using empty {
+        capture emptyOverview;
+        tap openToday;
+        capture emptyToday;
+        pop;
     }
 }

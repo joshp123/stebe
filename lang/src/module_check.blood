@@ -4,7 +4,7 @@ pub fn max_module_lines() -> u64 { 180 }
 pub fn max_data_module_lines() -> u64 { 300 }
 
 fn is_pure_data_module(m: StebeModule) -> bool {
-    let has_data = !m.tokens_decls.is_empty() || !m.palettes.is_empty() || !m.copies.is_empty() || !m.services.is_empty()
+    let has_data = !m.tokens_decls.is_empty() || !m.motions.is_empty() || !m.palettes.is_empty() || !m.copies.is_empty() || !m.services.is_empty() || !m.stores.is_empty()
     has_data && m.components.is_empty() && m.variants.is_empty() && m.flows.is_empty() && m.apps.is_empty()
 }
 
@@ -18,7 +18,7 @@ pub struct SymbolIndex {
     flow_states: Map<str, Vec<str>>,
 }
 
-fn check_descriptive_name(tok: Token, kind: str) fails { Problem } {
+pub fn check_descriptive_name(tok: Token, kind: str) fails { Problem } {
     let t = tok.text
     if t.len() < 4
         || t == "View" || t == "Item" || t == "Row" || t == "Card"
@@ -56,6 +56,7 @@ pub fn build_symbol_index(modules: Vec<StebeModule>) -> SymbolIndex fails { Prob
             kinds.insert(key.clone(), "tokens")
             if td.exported { let _ = exported.insert(move key) }
         }
+        register_module_motions(m, mname, mut kinds, mut exported)?
         for pal in m.palettes {
             if pal.exported { check_descriptive_name(pal.name, "palette")? }
             let key = "$mname.${pal.name.text}"
@@ -94,6 +95,13 @@ pub fn build_symbol_index(modules: Vec<StebeModule>) -> SymbolIndex fails { Prob
             if kinds.contains(key) { fail err(svc.name.span, "E_DUP_SYM", "duplicate symbol '$key'") }
             kinds.insert(key.clone(), "service")
             if svc.exported { let _ = exported.insert(move key) }
+        }
+        for st in m.stores {
+            if st.exported { check_descriptive_name(st.name, "store")? }
+            let key = "$mname.${st.name.text}"
+            if kinds.contains(key) { fail err(st.name.span, "E_DUP_SYM", "duplicate symbol '$key'") }
+            kinds.insert(key.clone(), "store")
+            if st.exported { let _ = exported.insert(move key) }
         }
         let ci = 0u64
         while ci < m.components.len() {
@@ -185,10 +193,8 @@ fn build_component_allowed_roots(m: StebeModule, modules: Vec<StebeModule>, para
     ]
     for b in builtins { let _ = allowed.insert(b.clone()) }
     for cp in m.copies { let _ = allowed.insert(cp.name.text.clone()) }
-    for pal in m.palettes {
-        let _ = allowed.insert(pal.name.text.clone())
-        let _ = allowed.insert(pal.enum_name.text.clone())
-    }
+    for st in m.stores { let _ = allowed.insert(st.name.text.clone()) }
+    for pal in m.palettes { let _ = allowed.insert(pal.name.text.clone()); let _ = allowed.insert(pal.enum_name.text.clone()) }
     for r in m.roles { let _ = allowed.insert(r.name.text.clone()) }
     for c in m.components { let _ = allowed.insert(c.name.text.clone()) }
     for pf in m.proto_files {
@@ -199,12 +205,8 @@ fn build_component_allowed_roots(m: StebeModule, modules: Vec<StebeModule>, para
         for om in modules {
             if om.name.text != imp.text { continue }
             for cp in om.copies { if cp.exported { let _ = allowed.insert(cp.name.text.clone()) } }
-            for pal in om.palettes {
-                if pal.exported {
-                    let _ = allowed.insert(pal.name.text.clone())
-                    let _ = allowed.insert(pal.enum_name.text.clone())
-                }
-            }
+            for st in om.stores { if st.exported { let _ = allowed.insert(st.name.text.clone()) } }
+            for pal in om.palettes { if pal.exported { let _ = allowed.insert(pal.name.text.clone()); let _ = allowed.insert(pal.enum_name.text.clone()) } }
             for r in om.roles { if r.exported { let _ = allowed.insert(r.name.text.clone()) } }
             for c in om.components { if c.exported { let _ = allowed.insert(c.name.text.clone()) } }
             for pf in om.proto_files {

@@ -41,12 +41,12 @@ export flow RemindersMainFlow(store: RemindersStore) navigation: stack {
         on fail .failed -> become loadError;
     }
     action loadSampleData from overview, loadError { emit store.loadSampleData, become overview; }
-    action openToday from overview { push todayList; }
-    action openScheduled from overview { push scheduledList; }
-    action openAll from overview { push allList; }
-    action openFlagged from overview { push flaggedList; }
-    action openCompleted from overview { push completedList; }
-    action openCustomList(listId: String) from overview { push customList(listId); }
+    action openToday from overview { push todayList with motion.cardSpring; }
+    action openScheduled from overview { push scheduledList with motion.cardSpring; }
+    action openAll from overview { push allList with motion.cardSpring; }
+    action openFlagged from overview { push flaggedList with motion.cardSpring; }
+    action openCompleted from overview { push completedList with motion.cardSpring; }
+    action openCustomList(listId: String) from overview { push customList(listId) with motion.cardSpring; }
     action openNewReminder(listId: String) from overview, todayList, scheduledList, allList, flaggedList, customList sample: store.sampleListId {
         present NewReminderSheet(
             draft: store.beginNewReminder(listId: listId),

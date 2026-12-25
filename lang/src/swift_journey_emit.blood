@@ -1,0 +1,312 @@
+namespace stebe
+
+// Emits `StebeJourneyRunner.swift` (#if STEBE_JOURNEY_TEST):
+// 1. Compiles every declared `.stebe` `journey` into executable Swift assertions stepping
+//    the REAL `<Flow>Machine` + `Store` under its `provide` world (verifying taps, nav,
+//    modals, dismiss, async replies, and stale-ticket rejection at runtime).
+// 2. Embeds a deterministic 500-step/flow differential bisimulation check comparing the
+//    FlowIR transition table directly against the compiled Swift `<Flow>Machine`!
+
+priv fn sample_arg_for_transition(ir: FlowIR, tr: IRTransition) -> str {
+    let needs_param = !tr.param_ty.is_empty() && (
+        tr.kind == "present_sheet"
+        || ((tr.kind == "present_alert" || tr.kind == "present_dialog") && !tr.target_arg.is_empty())
+        || ((tr.kind == "push" || tr.kind == "become") && !tr.target_arg.is_empty())
+    )
+    if !needs_param { return "" }
+    if !tr.sample_expr.is_empty() { return map_token_expr(tr.sample_expr) }
+    if tr.kind == "push" {
+        for r in ir.routes {
+            if r.name == tr.target_state && !r.sample_expr.is_empty() { return map_token_expr(r.sample_expr) }
+        }
+    } else if tr.kind == "become" {
+        for p in ir.phases {
+            if p.name == tr.target_state && !p.sample_expr.is_empty() { return map_token_expr(p.sample_expr) }
+        }
+    } else if tr.kind == "present_alert" || tr.kind == "present_dialog" {
+        for md in ir.modals {
+            if md.swift_case == tr.target_modal_case && !md.sample_expr.is_empty() { return map_token_expr(md.sample_expr) }
+        }
+    }
+    if tr.param_ty == "String" { return "\"stebe-sample\"" }
+    ""
+}
+
+priv fn emit_single_journey_fn(
+    app: AppDecl,
+    j: JourneyDecl,
+    tab_flows: Map<str, str>,
+    all_irs: Vec<FlowIR>,
+    mut out: str,
+) {
+    let wexpr = build_provided_model_expr(app, j.world_name.text) ?? ""
+    let .Some(start_q) = tab_flows.lookup(j.start_tab.text) else { return }
+    let .Some(start_ir) = find_flow_ir(all_irs, start_q) else { return }
+
+    out.push("    @MainActor private static func journey_${swift_ident(j.name.text)}() {\n")
+    if !app.model_type.text.is_empty() && !wexpr.is_empty() {
+        out.push("        let store = $wexpr\n")
+        out.push("        _ = store\n")
+    }
+    let cur_ir = start_ir.clone()
+    let m_idx = 0u64
+    let step_idx = 0u64
+    let mvar = "m_$m_idx"
+    out.push("        var $mvar = ${cur_ir.name}Machine()\n")
+    let last_ticket = ""
+
+    for st in j.steps {
+        step_idx += 1
+        if st.kind.text == "tab" {
+            let .Some(nq) = tab_flows.lookup(st.target) else { continue }
+            let .Some(nir) = find_flow_ir(all_irs, nq) else { continue }
+            out.push("        $mvar.invalidateActiveRequest()\n")
+            cur_ir = move nir
+            m_idx += 1
+            mvar = "m_$m_idx"
+            out.push("        var $mvar = ${cur_ir.name}Machine()\n")
+            last_ticket = ""
+        } else if st.kind.text == "pop" {
+            out.push("        precondition($mvar.popRoute(), \"journey ${j.name.text}: pop failed\")\n")
+        } else if st.kind.text == "dismiss" {
+            out.push("        precondition($mvar.dismissModal(), \"journey ${j.name.text}: dismiss failed\")\n")
+        } else if st.kind.text == "tap" || st.kind.text == "emit" {
+            if cur_ir.find_transition(st.target) is .Some(tr) {
+                let arg = sample_arg_for_transition(cur_ir, tr)
+                out.push("        precondition($mvar.${swift_ident(tr.name)}($arg), \"journey ${j.name.text}: ${tr.name} failed\")\n")
+                if !tr.emit_effect.is_empty() {
+                    if tr.emit_arg.is_empty() {
+                        out.push("        ${tr.emit_effect}()\n")
+                    } else if !tr.param_name.is_empty() && !tr.sample_expr.is_empty() {
+                        out.push("        do { let ${tr.param_name} = ${map_token_expr(tr.sample_expr)}; ${tr.emit_effect}(${tr.emit_arg}) }\n")
+                    } else if tr.param_name.is_empty() {
+                        out.push("        ${tr.emit_effect}(${tr.emit_arg})\n")
+                    }
+                }
+            } else if cur_ir.find_request(st.target) is .Some(rq) {
+                let tvar = "ticket_${step_idx}_${rq.name}"
+                out.push("        guard let $tvar = $mvar.start_${rq.name}() else { preconditionFailure(\"journey ${j.name.text}: start_${rq.name} failed\") }\n")
+                out.push("        _ = $tvar\n")
+                last_ticket = move tvar
+            }
+        } else if st.kind.text == "reply" {
+            if cur_ir.find_request(st.target) is .Some(rq) {
+                let stale_case = swift_ident(st.value)
+                let arm_arg = ""
+                for arm in rq.arms {
+                    if arm.case_name == st.value && !arm.param_ty.is_empty() {
+                        for p in cur_ir.phases {
+                            if p.name == arm.target_state && !p.sample_expr.is_empty() {
+                                arm_arg = "(${map_token_expr(p.sample_expr)})"
+                                break
+                            }
+                        }
+                    }
+                }
+                out.push("        precondition(!$mvar.finish_${rq.name}(ticket: $last_ticket &+ 999, outcome: .$stale_case$arm_arg), \"stale ticket must be rejected\")\n")
+                out.push("        precondition($mvar.finish_${rq.name}(ticket: $last_ticket, outcome: .$stale_case$arm_arg), \"journey ${j.name.text}: reply ${rq.name}(${st.value}) failed\")\n")
+            }
+        } else if st.kind.text == "timeout" {
+            out.push("        precondition($mvar.timeout_${st.target}(), \"journey ${j.name.text}: timeout ${st.target} failed\")\n")
+        } else if st.kind.text == "capture" {
+            out.push("        _ = $mvar.currentScreenName // capture ${st.target}\n")
+        }
+    }
+    out.push("    }\n\n")
+}
+
+priv fn emit_bisimulation_for_flow(app: AppDecl, ir: FlowIR, mut out: str) {
+    let fname = ir.name
+    let has_routes = ir.has_routes()
+    let has_modals = ir.has_modals()
+    out.push("    @MainActor private static func bisimulate_$fname() {\n")
+    let has_sample_store = !app.model_type.text.is_empty()
+    let preview_expr = build_provided_model_expr(app, "preview") ?? ""
+    if has_sample_store && !preview_expr.is_empty() {
+        out.push("        let store = $preview_expr\n        _ = store\n")
+    }
+    // Check if every parameterized transition has a concrete sample expression.
+    let runnable_trs = Vec.new<(IRTransition, str)>()
+    for tr in ir.transitions {
+        let arg = sample_arg_for_transition(ir, tr)
+        let needs_param = !tr.param_ty.is_empty() && (
+            tr.kind == "present_sheet"
+            || ((tr.kind == "present_alert" || tr.kind == "present_dialog") && !tr.target_arg.is_empty())
+            || ((tr.kind == "push" || tr.kind == "become") && !tr.target_arg.is_empty())
+        )
+        if !needs_param || !arg.is_empty() {
+            runnable_trs.push((tr.clone(), move arg))
+        }
+    }
+    let extra_req_arms = 0u64
+    for rq in ir.requests { extra_req_arms += 1 + rq.arms.len() }
+    let alert_btn_ops = 0u64
+    for md in ir.modals {
+        if md.kind != "sheet" { alert_btn_ops += md.buttons.len() }
+    }
+    let after_ops = 0u64
+    for p in ir.phases {
+        if p.after_ms > 0 { after_ops += 1 }
+    }
+    let op_count = runnable_trs.len() + (if has_routes { 1u64 } else { 0u64 }) + (if has_modals { 1u64 } else { 0u64 }) + extra_req_arms + alert_btn_ops + after_ops
+    if op_count == 0 { out.push("    }\n\n"); return }
+
+    out.push("        var machine = ${fname}Machine()\n")
+    out.push("        var refPhase = \"${ir.initial_phase}\"\n")
+    out.push("        var refNav: [String] = []\n")
+    let modal_kw = if has_modals { "var" } else { "let" }
+    out.push("        $modal_kw refModal: String? = nil\n")
+    out.push("        var refPending: String? = nil\n")
+    out.push("        var refTicket: UInt64? = nil\n")
+    out.push("        var rng: UInt64 = 0x9e3779b97f4a7c15\n")
+    out.push("        for step in 0..<500 {\n")
+    out.push("            rng = rng &* 6364136223846793005 &+ 1442695040888963407\n")
+    out.push("            let op = Int((rng >> 33) % $op_count)\n")
+    out.push("            let curScr = refNav.last ?? refPhase\n")
+    out.push("            switch op {\n")
+    let idx = 0u64
+    for pair in runnable_trs {
+        let tr = pair.0
+        let arg = pair.1
+        let fset = Vec.new<str>()
+        for fs in tr.from_states { fset.push("\"$fs\"") }
+        out.push("            case $idx:\n")
+        out.push("                let wantOk = refModal == nil && [${std.text.join(fset, ", ")}].contains(curScr)")
+        if tr.kind == "pop" { out.push(" && !refNav.isEmpty") }
+        out.push("\n")
+        out.push("                let gotOk = machine.${swift_ident(tr.name)}($arg)\n")
+        out.push("                precondition(gotOk == wantOk, \"$fname step \\(step) ${tr.name}: got \\(gotOk) want \\(wantOk)\")\n")
+        out.push("                if wantOk {\n                    refPending = nil; refTicket = nil\n")
+        if tr.kind == "push" { out.push("                    refNav.append(\"${tr.target_state}\")\n") }
+        else if tr.kind == "pop" { out.push("                    refNav.removeLast()\n") }
+        else if tr.kind == "popToRoot" { out.push("                    refNav.removeAll()\n") }
+        else if tr.kind == "stay" { }
+        else if tr.kind == "present_sheet" || tr.kind == "present_alert" || tr.kind == "present_dialog" {
+            out.push("                    refModal = \"${tr.target_modal_case}\"\n")
+        } else {
+            out.push("                    refNav.removeAll(); refPhase = \"${tr.target_state}\"\n")
+        }
+        out.push("                }\n")
+        idx += 1
+    }
+    if has_routes {
+        out.push("            case $idx:\n")
+        out.push("                let wantOk = refModal == nil && !refNav.isEmpty\n")
+        out.push("                let gotOk = machine.popRoute()\n")
+        out.push("                precondition(gotOk == wantOk, \"$fname step \\(step) popRoute mismatch\")\n")
+        out.push("                if wantOk { refNav.removeLast(); refPending = nil; refTicket = nil }\n")
+        idx += 1
+    }
+    if has_modals {
+        out.push("            case $idx:\n")
+        out.push("                let wantOk = refModal != nil\n")
+        out.push("                let gotOk = machine.dismissModal()\n")
+        out.push("                precondition(gotOk == wantOk, \"$fname step \\(step) dismissModal mismatch\")\n")
+        out.push("                if wantOk { refModal = nil; refPending = nil; refTicket = nil }\n")
+        idx += 1
+    }
+    for rq in ir.requests {
+        let fset = Vec.new<str>()
+        for fs in rq.from_states { fset.push("\"$fs\"") }
+        out.push("            case $idx:\n")
+        out.push("                let wantOk = refModal == nil && [${std.text.join(fset, ", ")}].contains(curScr)\n")
+        out.push("                let tok = machine.start_${rq.name}()\n")
+        out.push("                precondition((tok != nil) == wantOk, \"$fname step \\(step) start_${rq.name} mismatch\")\n")
+        out.push("                if wantOk { refNav.removeAll(); refPhase = \"${rq.pending_state}\"; refPending = \"${rq.name}\"; refTicket = tok }\n")
+        idx += 1
+
+        for arm in rq.arms {
+            let arm_arg = ""
+            if !arm.param_ty.is_empty() {
+                for p in ir.phases {
+                    if p.name == arm.target_state && !p.sample_expr.is_empty() {
+                        arm_arg = "(${map_token_expr(p.sample_expr)})"
+                        break
+                    }
+                }
+            }
+            if arm.param_ty.is_empty() || !arm_arg.is_empty() {
+                out.push("            case $idx:\n")
+                out.push("                let wantOk = refModal == nil && refNav.isEmpty && refPhase == \"${rq.pending_state}\" && refPending == \"${rq.name}\" && refTicket != nil\n")
+                out.push("                let t = refTicket ?? 0\n")
+                out.push("                let gotOk = machine.finish_${rq.name}(ticket: t, outcome: .${swift_ident(arm.case_name)}$arm_arg)\n")
+                out.push("                precondition(gotOk == wantOk, \"$fname step \\(step) finish_${rq.name}.${arm.case_name} mismatch\")\n")
+                out.push("                if wantOk { refPhase = \"${arm.target_state}\"; refPending = nil; refTicket = nil }\n")
+            } else {
+                out.push("            case $idx: break\n")
+            }
+            idx += 1
+        }
+    }
+    for md in ir.modals {
+        if md.kind == "sheet" { continue }
+        for btn in md.buttons {
+            out.push("            case $idx:\n")
+            out.push("                let wantOk = refModal == \"${md.swift_case}\"\n")
+            out.push("                let gotOk = machine.confirm_${md.name}_${btn.index}()\n")
+            out.push("                precondition(gotOk == wantOk, \"$fname step \\(step) confirm_${md.name}_${btn.index} mismatch\")\n")
+            out.push("                if wantOk {\n                    refModal = nil; refPending = nil; refTicket = nil\n")
+            if !btn.target_state.is_empty() {
+                out.push("                    refNav.removeAll(); refPhase = \"${btn.target_state}\"\n")
+            } else if btn.nav_op == "pop" && has_routes {
+                out.push("                    if !refNav.isEmpty { refNav.removeLast() }\n")
+            } else if btn.nav_op == "popToRoot" && has_routes {
+                out.push("                    refNav.removeAll()\n")
+            }
+            out.push("                }\n")
+            idx += 1
+        }
+    }
+    for p in ir.phases {
+        if p.after_ms == 0 { continue }
+        out.push("            case $idx:\n")
+        out.push("                let wantOk = refModal == nil && refNav.isEmpty && refPhase == \"${p.name}\"\n")
+        out.push("                let gotOk = machine.timeout_${p.name}()\n")
+        out.push("                precondition(gotOk == wantOk, \"$fname step \\(step) timeout_${p.name} mismatch\")\n")
+        out.push("                if wantOk { refPhase = \"${p.after_target}\"; refPending = nil; refTicket = nil }\n")
+        idx += 1
+    }
+    out.push("            default: break\n            }\n")
+    out.push("            let expScr = refNav.last ?? refPhase\n")
+    out.push("            precondition(machine.currentScreenName == expScr, \"$fname step \\(step): screen \\(machine.currentScreenName) != \\(expScr)\")\n")
+    if has_modals {
+        out.push("            precondition((machine.activeModal != nil) == (refModal != nil), \"$fname step \\(step): modal presence mismatch\")\n")
+    }
+    out.push("            precondition((machine.activeTicket != nil) == (refTicket != nil), \"$fname step \\(step): ticket presence mismatch\")\n")
+    out.push("            _ = (refPhase, refNav, refModal, refPending)\n")
+    out.push("        }\n    }\n\n")
+}
+
+pub fn emit_journey_runner_swift(app: AppDecl, app_mod: StebeModule, modules: Vec<StebeModule>, all_irs: Vec<FlowIR>) -> str {
+    let out = "// Generated by Stebe (Blood compiler) — executable journey & FlowIR bisimulation runner.\n"
+    out.push("// STEBE_JOURNEY_COUNT: ${app.journeys.len()}\n")
+    out.push("#if STEBE_JOURNEY_TEST\nimport Foundation\n\n")
+    let tab_flows = Map.new<str, str>()
+    if app.root_flow is .Some(rf) {
+        if resolve_app_flow(app_mod, modules, rf.text) is .Some(pair) {
+            tab_flows.insert("root", pair.0)
+        }
+    }
+    for t in app.tabs {
+        if resolve_app_flow(app_mod, modules, t.flow_ref.text) is .Some(pair) {
+            tab_flows.insert(t.name.text.clone(), pair.0)
+        }
+    }
+    out.push("@main\nstruct StebeJourneyRunner {\n")
+    for j in app.journeys {
+        emit_single_journey_fn(app, j, tab_flows, all_irs, mut out)
+    }
+    for ir in all_irs {
+        emit_bisimulation_for_flow(app, ir, mut out)
+    }
+    out.push("    @MainActor static func main() {\n")
+    for j in app.journeys {
+        out.push("        journey_${swift_ident(j.name.text)}()\n")
+    }
+    for ir in all_irs {
+        out.push("        bisimulate_${ir.name}()\n")
+    }
+    out.push("        print(\"PASS: ${app.journeys.len()} compiled journeys + ${all_irs.len()} FlowIR bisimulation suites (500 steps each) verified.\")\n")
+    out.push("    }\n}\n#endif\n")
+    move out
+}

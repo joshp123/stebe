@@ -1,10 +1,11 @@
 namespace stebe
 
-// Shared compiler-derived storyboard screen manifest used by both
-// `StebeStoryboardHost.swift` emission and `app_graph.pb` encoding so they cannot drift.
+// Shared compiler-derived storyboard screen manifest backed directly by typed FlowIR.
+// Used by both `StebeStoryboardHost.swift` emission and `app_graph.pb` encoding so they cannot drift.
 
 pub struct AppFlowBinding {
     flow: FlowDecl,
+    ir: FlowIR,
     flow_qname: str,
     args: Vec<ViewArg>,
 }
@@ -22,9 +23,7 @@ pub struct StoryboardScreenPlan {
     has_storyboard_job: bool,
     initial_phase_expr: str,
     initial_path_exprs: Vec<str>,
-    initial_sheet_expr: str,
-    initial_alert_name: str,
-    initial_alert_expr: str,
+    initial_modal_expr: str,
 }
 
 priv struct RouteMountNode {
@@ -49,67 +48,63 @@ pub fn resolve_app_flow(app_mod: StebeModule, modules: Vec<StebeModule>, name: s
 }
 
 pub fn collect_app_flow_bindings(app: AppDecl, app_mod: StebeModule, modules: Vec<StebeModule>) -> Vec<AppFlowBinding> {
+    let all_wired = extract_wired_controls(modules)
+    let all_irs = lower_project_flow_irs(modules, all_wired)
     let out = Vec.new<AppFlowBinding>()
     let seen = Set.new<str>()
     if app.root_flow is .Some(rf) {
         if resolve_app_flow(app_mod, modules, rf.text) is .Some(pair) {
             if seen.insert(pair.0.clone()) {
-                out.push(AppFlowBinding { flow: pair.1, flow_qname: pair.0, args: app.root_flow_args.clone() })
+                if find_flow_ir(all_irs, pair.0) is .Some(ir) {
+                    out.push(AppFlowBinding { flow: pair.1, ir: move ir, flow_qname: pair.0, args: app.root_flow_args.clone() })
+                }
             }
         }
     }
     for t in app.tabs {
         if resolve_app_flow(app_mod, modules, t.flow_ref.text) is .Some(pair) {
             if seen.insert(pair.0.clone()) {
-                out.push(AppFlowBinding { flow: pair.1, flow_qname: pair.0, args: t.flow_args.clone() })
+                if find_flow_ir(all_irs, pair.0) is .Some(ir) {
+                    out.push(AppFlowBinding { flow: pair.1, ir: move ir, flow_qname: pair.0, args: t.flow_args.clone() })
+                }
             }
         }
     }
     move out
 }
 
-priv fn state_case_expr(s: StateDecl) -> Option<str> {
-    if s.param_ty.is_empty() { return .Some(".${swift_ident(s.name.text)}") }
-    if !s.sample_expr.is_empty() {
-        return .Some(".${swift_ident(s.name.text)}(${map_token_expr(s.sample_expr)})")
-    }
+priv fn ir_case_expr(name: str, param_ty: str, sample_expr: str) -> Option<str> {
+    if param_ty.is_empty() { return .Some(".${swift_ident(name)}") }
+    if !sample_expr.is_empty() { return .Some(".${swift_ident(name)}(${map_token_expr(sample_expr)})") }
     .None
 }
 
-priv fn find_state_decl(f: FlowDecl, name: str) -> Option<StateDecl> {
-    for s in f.states {
-        if s.name.text == name { return .Some(s.clone()) }
-    }
+priv fn find_ir_phase(ir: FlowIR, name: str) -> Option<IRPhase> {
+    for p in ir.phases { if p.name == name { return .Some(p.clone()) } }
     .None
 }
 
-priv fn first_root_state_name(f: FlowDecl) -> str {
-    for s in f.states {
-        if !s.is_route { return s.name.text.clone() }
-    }
-    ""
+priv fn find_ir_route(ir: FlowIR, name: str) -> Option<IRRoute> {
+    for r in ir.routes { if r.name == name { return .Some(r.clone()) } }
+    .None
 }
 
-priv fn resolve_mount_for_state(f: FlowDecl, target_name: str) -> Option<(str, Vec<str>)> {
-    let .Some(target_decl) = find_state_decl(f, target_name) else { return .None }
-    let .Some(target_expr) = state_case_expr(target_decl) else { return .None }
-    let default_root = first_root_state_name(f)
-
-    if !target_decl.is_route {
-        let phase_expr = if target_name == default_root { "" } else { move target_expr }
+priv fn resolve_mount_for_state(ir: FlowIR, target_name: str) -> Option<(str, Vec<str>)> {
+    if find_ir_phase(ir, target_name) is .Some(ph) {
+        let .Some(texpr) = ir_case_expr(ph.name, ph.param_ty, ph.sample_expr) else { return .None }
+        let phase_expr = if ph.name == ir.initial_phase { "" } else { move texpr }
         return .Some((move phase_expr, Vec.new<str>()))
     }
+    let .Some(rt) = find_ir_route(ir, target_name) else { return .None }
+    let .Some(target_expr) = ir_case_expr(rt.name, rt.param_ty, rt.sample_expr) else { return .None }
 
     let queue = Vec.new<RouteMountNode>()
     let visited = Set.new<str>()
-    for s in f.states {
-        if s.is_route { continue }
-        if state_case_expr(s) is .Some(rexpr) {
-            let phase_arg = if s.name.text == default_root { "" } else { move rexpr }
-            if visited.insert(s.name.text.clone()) {
-                queue.push(RouteMountNode {
-                    state: s.name.text.clone(), root_phase: move phase_arg, path: Vec.new<str>(),
-                })
+    for p in ir.phases {
+        if ir_case_expr(p.name, p.param_ty, p.sample_expr) is .Some(rexpr) {
+            let phase_arg = if p.name == ir.initial_phase { "" } else { move rexpr }
+            if visited.insert(p.name.clone()) {
+                queue.push(RouteMountNode { state: p.name.clone(), root_phase: move phase_arg, path: Vec.new<str>() })
             }
         }
     }
@@ -117,144 +112,124 @@ priv fn resolve_mount_for_state(f: FlowDecl, target_name: str) -> Option<(str, V
     while qi < queue.len() {
         let cur = queue[qi].clone()
         qi += 1
-        for act in f.actions {
-            if act.nav_op != "push" { continue }
-            let allowed = for fs in act.from_states { if fs.text == cur.state { break true } } else { false }
+        for tr in ir.transitions {
+            if tr.kind != "push" { continue }
+            let allowed = for fs in tr.from_states { if fs == cur.state { break true } } else { false }
             if !allowed { continue }
-            let next_name = act.target_state.text
-            let .Some(next_decl) = find_state_decl(f, next_name) else { continue }
-            let .Some(next_expr) = state_case_expr(next_decl) else { continue }
+            let .Some(nrt) = find_ir_route(ir, tr.target_state) else { continue }
+            let .Some(nexpr) = ir_case_expr(nrt.name, nrt.param_ty, nrt.sample_expr) else { continue }
             let next_path = cur.path.clone()
-            next_path.push(move next_expr)
-            if next_name == target_name {
-                return .Some((cur.root_phase.clone(), move next_path))
-            }
-            if visited.insert(next_name.clone()) {
-                queue.push(RouteMountNode {
-                    state: next_name.clone(), root_phase: cur.root_phase.clone(), path: move next_path,
-                })
+            next_path.push(move nexpr)
+            if nrt.name == target_name { return .Some((cur.root_phase.clone(), move next_path)) }
+            if visited.insert(nrt.name.clone()) {
+                queue.push(RouteMountNode { state: nrt.name.clone(), root_phase: cur.root_phase.clone(), path: move next_path })
             }
         }
     }
     .Some(("", [move target_expr]))
 }
 
-priv fn resolve_mount_from_candidates(f: FlowDecl, from_states: Vec<str>) -> Option<(str, Vec<str>)> {
+priv fn resolve_mount_from_candidates(ir: FlowIR, from_states: Vec<str>) -> Option<(str, Vec<str>)> {
     for fs in from_states {
-        if resolve_mount_for_state(f, fs) is .Some(m) { return .Some(move m) }
+        if resolve_mount_for_state(ir, fs) is .Some(m) { return .Some(move m) }
     }
-    let def_root = first_root_state_name(f)
-    if !def_root.is_empty() { return resolve_mount_for_state(f, def_root) }
+    if !ir.initial_phase.is_empty() { return resolve_mount_for_state(ir, ir.initial_phase) }
     .None
 }
 
 priv fn push_unique_str(mut items: Vec<str>, val: str) {
-    for it in items {
-        if it == val { return }
-    }
+    for it in items { if it == val { return } }
     items.push(val.clone())
 }
 
-pub fn collect_flow_storyboard_screens(f: FlowDecl, fq: str) -> Vec<StoryboardScreenPlan> {
-    let out = Vec.new<StoryboardScreenPlan>()
-    let fname = f.name.text
+priv fn collect_callers_for_target(ir: FlowIR, target_name: str) -> Vec<str> {
+    let fname = ir.name
+    let callers = Vec.new<str>()
+    for tr in ir.transitions {
+        if (tr.kind == "become" || tr.kind == "push") && tr.target_state == target_name {
+            for fs in tr.from_states {
+                if fs != target_name { push_unique_str(mut callers, "$fname.$fs") }
+            }
+        }
+    }
+    for rq in ir.requests {
+        if rq.pending_state == target_name {
+            for fs in rq.from_states {
+                if fs != target_name { push_unique_str(mut callers, "$fname.$fs") }
+            }
+        }
+        for arm in rq.arms {
+            if arm.target_state == target_name && rq.pending_state != target_name {
+                push_unique_str(mut callers, "$fname.${rq.pending_state}")
+            }
+        }
+    }
+    for p in ir.phases {
+        if p.after_ms > 0 && p.after_target == target_name && p.name != target_name {
+            push_unique_str(mut callers, "$fname.${p.name}")
+        }
+    }
+    move callers
+}
 
-    for s in f.states {
-        let callers = Vec.new<str>()
-        for act in f.actions {
-            if act.present_sheet.is_none() && act.present_alert.is_none()
-                && act.nav_op != "pop" && act.nav_op != "popToRoot"
-                && act.target_state.text == s.name.text
-            {
-                for fs in act.from_states {
-                    if fs.text != s.name.text { push_unique_str(mut callers, "$fname.${fs.text}") }
-                }
-            }
-        }
-        for req in f.requests {
-            if req.pending_state.text == s.name.text {
-                for fs in req.from_states {
-                    if fs.text != s.name.text { push_unique_str(mut callers, "$fname.${fs.text}") }
-                }
-            }
-            for arm in req.arms {
-                if arm.target_state.text == s.name.text && req.pending_state.text != s.name.text {
-                    push_unique_str(mut callers, "$fname.${req.pending_state.text}")
-                }
-            }
-        }
-        let kind = if s.is_route { "pushed_detail" } else { "root_screen" }
-        let mount = resolve_mount_for_state(f, s.name.text)
+pub fn collect_flow_storyboard_screens(ir: FlowIR) -> Vec<StoryboardScreenPlan> {
+    let out = Vec.new<StoryboardScreenPlan>()
+    let fname = ir.name
+    let fq = ir.flow_qname
+
+    for p in ir.phases {
+        let callers = collect_callers_for_target(ir, p.name)
+        let mount = resolve_mount_for_state(ir, p.name)
         let has_job = mount.is_some()
         let phase_expr = if mount is .Some(m) { m.0.clone() } else { "" }
         let path_exprs = if mount is .Some(m) { m.1.clone() } else { Vec.new<str>() }
         out.push(StoryboardScreenPlan {
-            screen_site_id: "$fname.${s.name.text}", flow_qname: fq.clone(), flow_name: fname.clone(),
-            name: s.name.text.clone(), presentation_kind: move kind, display_title: s.name.text.clone(),
-            target_component: "", caller_screen_site_ids: move callers, line: s.name.span.line,
+            screen_site_id: "$fname.${p.name}", flow_qname: fq.clone(), flow_name: fname.clone(),
+            name: p.name.clone(), presentation_kind: "root_screen", display_title: p.name.clone(),
+            target_component: "", caller_screen_site_ids: move callers, line: p.line,
             has_storyboard_job: has_job, initial_phase_expr: move phase_expr, initial_path_exprs: move path_exprs,
-            initial_sheet_expr: "", initial_alert_name: "", initial_alert_expr: "",
+            initial_modal_expr: "",
         })
     }
 
-    for act in f.actions {
-        let .Some(sh) = act.present_sheet else { continue }
+    for r in ir.routes {
+        let callers = collect_callers_for_target(ir, r.name)
+        let mount = resolve_mount_for_state(ir, r.name)
+        let has_job = mount.is_some()
+        let phase_expr = if mount is .Some(m) { m.0.clone() } else { "" }
+        let path_exprs = if mount is .Some(m) { m.1.clone() } else { Vec.new<str>() }
+        out.push(StoryboardScreenPlan {
+            screen_site_id: "$fname.${r.name}", flow_qname: fq.clone(), flow_name: fname.clone(),
+            name: r.name.clone(), presentation_kind: "pushed_detail", display_title: r.name.clone(),
+            target_component: "", caller_screen_site_ids: move callers, line: r.line,
+            has_storyboard_job: has_job, initial_phase_expr: move phase_expr, initial_path_exprs: move path_exprs,
+            initial_modal_expr: "",
+        })
+    }
+
+    for md in ir.modals {
         let callers = Vec.new<str>()
-        let from_names = Vec.new<str>()
-        for fs in act.from_states {
-            push_unique_str(mut callers, "$fname.${fs.text}")
-            push_unique_str(mut from_names, fs.text)
-        }
-        let sheet_expr = if act.param_ty.is_empty() {
-            ".${swift_ident(act.name.text)}"
-        } else if !act.sample_expr.is_empty() {
-            ".${swift_ident(act.name.text)}(${map_token_expr(act.sample_expr)})"
+        for fs in md.from_states { push_unique_str(mut callers, "$fname.$fs") }
+        let modal_expr = if md.param_ty.is_empty() {
+            ".${swift_ident(md.swift_case)}"
+        } else if !md.sample_expr.is_empty() {
+            ".${swift_ident(md.swift_case)}(${map_token_expr(md.sample_expr)})"
         } else {
             ""
         }
-        let mount: Option<(str, Vec<str>)> = if !sheet_expr.is_empty() { resolve_mount_from_candidates(f, from_names) } else { .None }
-        let has_job = !sheet_expr.is_empty() && mount.is_some()
+        let mount: Option<(str, Vec<str>)> = if !modal_expr.is_empty() { resolve_mount_from_candidates(ir, md.from_states) } else { .None }
+        let has_job = !modal_expr.is_empty() && mount.is_some()
         let phase_expr = if mount is .Some(m) { m.0.clone() } else { "" }
         let path_exprs = if mount is .Some(m) { m.1.clone() } else { Vec.new<str>() }
+        let site_id = if md.kind == "sheet" { "$fname.sheet.${md.name}" } else { "$fname.alert.${md.name}" }
+        let pkind = if md.kind == "sheet" { "modal_sheet" } else { md.kind.clone() }
+        let title = if md.kind == "sheet" { md.target_component.clone() } else { md.name.clone() }
         out.push(StoryboardScreenPlan {
-            screen_site_id: "$fname.sheet.${act.name.text}", flow_qname: fq.clone(), flow_name: fname.clone(),
-            name: act.name.text.clone(), presentation_kind: "modal_sheet", display_title: sh.text.clone(),
-            target_component: sh.text.clone(), caller_screen_site_ids: move callers, line: act.name.span.line,
+            screen_site_id: move site_id, flow_qname: fq.clone(), flow_name: fname.clone(),
+            name: md.name.clone(), presentation_kind: move pkind, display_title: move title,
+            target_component: md.target_component.clone(), caller_screen_site_ids: move callers, line: md.line,
             has_storyboard_job: has_job, initial_phase_expr: move phase_expr, initial_path_exprs: move path_exprs,
-            initial_sheet_expr: move sheet_expr, initial_alert_name: "", initial_alert_expr: "",
-        })
-    }
-
-    for al in f.alerts {
-        let callers = Vec.new<str>()
-        let from_names = Vec.new<str>()
-        let fallback_sample = ""
-        for act in f.actions {
-            let .Some(pal) = act.present_alert else { continue }
-            if pal.text != al.name.text { continue }
-            if fallback_sample.is_empty() && !act.sample_expr.is_empty() {
-                fallback_sample = act.sample_expr.clone()
-            }
-            for fs in act.from_states {
-                push_unique_str(mut callers, "$fname.${fs.text}")
-                push_unique_str(mut from_names, fs.text)
-            }
-        }
-        let sample_src = if !al.sample_expr.is_empty() { al.sample_expr.clone() } else { move fallback_sample }
-        let alert_val = if al.param_ty.is_empty() { "true" }
-            else if !sample_src.is_empty() { map_token_expr(sample_src) }
-            else { "" }
-        let mount: Option<(str, Vec<str>)> = if !alert_val.is_empty() { resolve_mount_from_candidates(f, from_names) } else { .None }
-        let has_job = !alert_val.is_empty() && mount.is_some()
-        let phase_expr = if mount is .Some(m) { m.0.clone() } else { "" }
-        let path_exprs = if mount is .Some(m) { m.1.clone() } else { Vec.new<str>() }
-        let kind = if al.is_dialog { "dialog" } else { "alert" }
-        out.push(StoryboardScreenPlan {
-            screen_site_id: "$fname.alert.${al.name.text}", flow_qname: fq.clone(), flow_name: fname.clone(),
-            name: al.name.text.clone(), presentation_kind: move kind, display_title: al.name.text.clone(),
-            target_component: "", caller_screen_site_ids: move callers, line: al.name.span.line,
-            has_storyboard_job: has_job, initial_phase_expr: move phase_expr, initial_path_exprs: move path_exprs,
-            initial_sheet_expr: "", initial_alert_name: al.name.text.clone(), initial_alert_expr: move alert_val,
+            initial_modal_expr: move modal_expr,
         })
     }
 
@@ -264,7 +239,7 @@ pub fn collect_flow_storyboard_screens(f: FlowDecl, fq: str) -> Vec<StoryboardSc
 pub fn collect_app_storyboard_screens(app: AppDecl, app_mod: StebeModule, modules: Vec<StebeModule>) -> Vec<StoryboardScreenPlan> {
     let out = Vec.new<StoryboardScreenPlan>()
     for binding in collect_app_flow_bindings(app, app_mod, modules) {
-        for sp in collect_flow_storyboard_screens(binding.flow, binding.flow_qname) {
+        for sp in collect_flow_storyboard_screens(binding.ir) {
             out.push(sp.clone())
         }
     }

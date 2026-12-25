@@ -1,0 +1,320 @@
+namespace stebe
+
+// Palette enum exhaustiveness (Bug 6) + finite relational integrity of `.proto` / `.textproto`
+// sample worlds (`E_PALETTE_INCOMPLETE`, `E_PALETTE_UNKNOWN_CASE`, `E_DUP_ENTITY_ID`, `E_DANGLING_REF`).
+// Zero regexes: uses simple character-level token scanning matching Go's `enumCase` projection.
+
+priv fn to_upper_snake(name: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < name.len() {
+        let c = name.byte(i)
+        if i > 0 && c >= 65 && c <= 90 { b.push_byte(95u8) }
+        if c >= 97 && c <= 122 { b.push_byte(c - 32u8) }
+        else { b.push_byte(c) }
+        i += 1
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => name.clone() }
+}
+
+priv fn proto_enum_val_to_swift_case(enum_name: str, raw_val: str) -> str {
+    let prefix = "${to_upper_snake(enum_name)}_"
+    let trimmed = if raw_val.starts_with(prefix) { raw_val[prefix.len()..raw_val.len()].clone() } else { raw_val.clone() }
+    let b = std.bytes.Bytes.new()
+    let upper_next = false
+    let i = 0u64
+    while i < trimmed.len() {
+        let c = trimmed.byte(i)
+        if c == 95 { upper_next = true; i += 1; continue }
+        let lo = if c >= 65 && c <= 90 { c + 32u8 } else { c }
+        if upper_next && lo >= 97 && lo <= 122 {
+            b.push_byte(lo - 32u8)
+            upper_next = false
+        } else {
+            b.push_byte(lo)
+            upper_next = false
+        }
+        i += 1
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => trimmed }
+}
+
+priv fn is_ident_byte(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+// Parse top-level `enum Name { VAL = 0; ... }` declarations from a `.proto` file (zero regex).
+pub fn parse_proto_enum_decls(src: str) -> Vec<ProtoEnumDecl> {
+    let out = Vec.new<ProtoEnumDecl>()
+    let tokens = Vec.new<str>()
+    let i = 0u64
+    let n = src.len()
+    while i < n {
+        let c = src.byte(i)
+        if c == 47 && i + 1 < n && src.byte(i + 1) == 47 {
+            while i < n && src.byte(i) != 10 { i += 1 }
+            continue
+        }
+        if c == 34 {
+            i += 1
+            while i < n && src.byte(i) != 34 {
+                if src.byte(i) == 92 && i + 1 < n { i += 2 } else { i += 1 }
+            }
+            if i < n { i += 1 }
+            continue
+        }
+        if is_ident_byte(c) {
+            let start = i
+            while i < n && is_ident_byte(src.byte(i)) { i += 1 }
+            tokens.push(src[start..i].clone())
+        } else if c == 123 || c == 125 || c == 61 || c == 59 {
+            tokens.push(src[i..i + 1].clone())
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    let ti = 0u64
+    while ti < tokens.len() {
+        if tokens[ti] == "enum" && ti + 2 < tokens.len() && tokens[ti + 2] == "{" {
+            let ename = tokens[ti + 1].clone()
+            let cases = Vec.new<str>()
+            ti += 3
+            while ti < tokens.len() && tokens[ti] != "}" {
+                if ti + 1 < tokens.len() && tokens[ti + 1] == "=" {
+                    cases.push(proto_enum_val_to_swift_case(ename, tokens[ti]))
+                    while ti < tokens.len() && tokens[ti] != ";" && tokens[ti] != "}" { ti += 1 }
+                    if ti < tokens.len() && tokens[ti] == ";" { ti += 1 }
+                } else {
+                    ti += 1
+                }
+            }
+            out.push(ProtoEnumDecl { name: move ename, cases: move cases })
+        }
+        ti += 1
+    }
+    move out
+}
+
+pub fn enrich_proto_schema_enums(schema: ProtoSchemaFile, project_dir: str) -> ProtoSchemaFile needs { std.sys.Fs } {
+    if !schema.enum_decls.is_empty() || schema.enums.is_empty() || project_dir.is_empty() {
+        return schema.clone()
+    }
+    let cand1 = std.path.join(project_dir, schema.rel_path)
+    let cand2 = std.path.join(std.path.join(project_dir, "proto"), schema.rel_path)
+    let raw: Option<str> = try { .Some(std.sys.Fs.read_text(cand1)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    if raw.is_none() {
+        raw = try { .Some(std.sys.Fs.read_text(cand2)?) } catch {
+            std.sys.IoError { .. } => .None,
+            std.Malformed { .. } => .None,
+        }
+    }
+    let .Some(src) = raw else { return schema.clone() }
+    let parsed = parse_proto_enum_decls(src)
+    ProtoSchemaFile {
+        rel_path: schema.rel_path.clone(), package_name: schema.package_name.clone(),
+        enums: schema.enums.clone(), enum_decls: move parsed, messages: schema.messages.clone(),
+    }
+}
+
+priv fn read_quoted_textproto_str(src: str, start: u64) -> (str, u64) {
+    let i = start + 1
+    let n = src.len()
+    let b = std.bytes.Bytes.new()
+    while i < n && src.byte(i) != 34 {
+        if src.byte(i) == 92 && i + 1 < n {
+            b.push_byte(src.byte(i + 1))
+            i += 2
+        } else {
+            b.push_byte(src.byte(i))
+            i += 1
+        }
+    }
+    let out = try { b.to_str()? } catch { std.Malformed { .. } => "<invalid>" }
+    let next = if i < n { i + 1 } else { i }
+    (move out, next)
+}
+
+// Parse top-level repeated message blocks in `.textproto` to extract `id` + `*_id` foreign keys.
+pub fn parse_textproto_refs(src: str) -> Vec<SampleEntityRef> {
+    let out = Vec.new<SampleEntityRef>()
+    let i = 0u64
+    let n = src.len()
+    while i < n {
+        let c = src.byte(i)
+        if c == 35 {
+            while i < n && src.byte(i) != 10 { i += 1 }
+            continue
+        }
+        if !is_ident_byte(c) { i += 1; continue }
+        let start = i
+        while i < n && is_ident_byte(src.byte(i)) { i += 1 }
+        let block_name = src[start..i].clone()
+        while i < n && (src.byte(i) == 32 || src.byte(i) == 9 || src.byte(i) == 10 || src.byte(i) == 13 || src.byte(i) == 58) { i += 1 }
+        if i >= n || src.byte(i) != 123 { continue }
+        i += 1
+        let depth = 1u64
+        let cur_id = ""
+        let pending_refs = Vec.new<(str, str)>()
+        while i < n && depth > 0 {
+            let bc = src.byte(i)
+            if bc == 35 {
+                while i < n && src.byte(i) != 10 { i += 1 }
+                continue
+            }
+            if bc == 123 { depth += 1; i += 1; continue }
+            if bc == 125 { depth -= 1; i += 1; continue }
+            if bc == 34 {
+                i = read_quoted_textproto_str(src, i).1
+                continue
+            }
+            if depth == 1 && is_ident_byte(bc) {
+                let fs = i
+                while i < n && is_ident_byte(src.byte(i)) { i += 1 }
+                let fname = src[fs..i].clone()
+                while i < n && (src.byte(i) == 32 || src.byte(i) == 9) { i += 1 }
+                if i < n && src.byte(i) == 58 {
+                    i += 1
+                    while i < n && (src.byte(i) == 32 || src.byte(i) == 9) { i += 1 }
+                    if i < n && src.byte(i) == 34 {
+                        let q = read_quoted_textproto_str(src, i)
+                        i = q.1
+                        if fname == "id" { cur_id = q.0 }
+                        else if fname.ends_with("_id") { pending_refs.push((move fname, q.0)) }
+                    }
+                }
+                continue
+            }
+            i += 1
+        }
+        for pr in pending_refs {
+            out.push(SampleEntityRef {
+                entity_type: block_name.clone(), entity_id: cur_id.clone(),
+                field_name: pr.0.clone(), target_id: pr.1.clone(),
+            })
+        }
+    }
+    move out
+}
+
+pub fn enrich_sample_refs(sample: ParsedSampleFile, project_dir: str) -> ParsedSampleFile needs { std.sys.Fs } {
+    if !sample.refs.is_empty() || project_dir.is_empty() { return sample.clone() }
+    let cand = std.path.join(project_dir, sample.path)
+    let raw: Option<str> = try { .Some(std.sys.Fs.read_text(cand)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    let .Some(src) = raw else { return sample.clone() }
+    let refs = parse_textproto_refs(src)
+    ParsedSampleFile {
+        name: sample.name.clone(), message: sample.message.clone(), path: sample.path.clone(),
+        summaries: sample.summaries.clone(), refs: move refs,
+    }
+}
+
+pub fn check_palettes(modules: Vec<StebeModule>) fails { Problem } {
+    let proto_enums = Set.new<str>()
+    let enum_cases = Map.new<str, Vec<str>>()
+    let has_protos = false
+    for m in modules {
+        for pf in m.proto_files {
+            has_protos = true
+            for en in pf.enums { let _ = proto_enums.insert(en.clone()) }
+            for ed in pf.enum_decls {
+                let _ = proto_enums.insert(ed.name.clone())
+                enum_cases.insert(ed.name.clone(), ed.cases.clone())
+            }
+        }
+    }
+    for m in modules {
+        for pal in m.palettes {
+            if has_protos && !proto_enums.contains(pal.enum_name.text) {
+                fail err_fix(pal.enum_name.span, "E_PALETTE_ENUM",
+                    "palette '${pal.name.text}' targets unknown Protobuf enum '${pal.enum_name.text}'",
+                    "declare `enum ${pal.enum_name.text}` in an imported .proto file")
+            }
+            let seen = Set.new<str>()
+            let expected_opt = enum_cases.lookup(pal.enum_name.text)
+            let expected_set = Set.new<str>()
+            if expected_opt is .Some(elist) {
+                for ec in elist { let _ = expected_set.insert(ec.clone()) }
+            }
+            for c in pal.cases {
+                if !seen.insert(c.name.text.clone()) {
+                    fail err_fix(c.name.span, "E_DUP_PALETTE_CASE",
+                        "duplicate case '${c.name.text}' in palette '${pal.name.text}'",
+                        "remove or rename the duplicate palette case")
+                }
+                if !expected_set.is_empty() && !expected_set.contains(c.name.text) {
+                    fail err_fix(c.name.span, "E_PALETTE_UNKNOWN_CASE",
+                        "palette '${pal.name.text}' declares case '${c.name.text}' which does not exist on Protobuf enum '${pal.enum_name.text}'",
+                        "rename or remove '${c.name.text}' to match enum '${pal.enum_name.text}'")
+                }
+                check_wcag_pair(ContrastCheck {
+                    fg_name: "${pal.name.text}.${c.name.text}.ink", fg_hex: c.ink_light.text.clone(),
+                    bg_name: "${pal.name.text}.${c.name.text}.fill", bg_hex: c.fill_light.text.clone(), mode: "light",
+                }, c.name.span)?
+                check_wcag_pair(ContrastCheck {
+                    fg_name: "${pal.name.text}.${c.name.text}.ink", fg_hex: c.ink_dark.text.clone(),
+                    bg_name: "${pal.name.text}.${c.name.text}.fill", bg_hex: c.fill_dark.text.clone(), mode: "dark",
+                }, c.name.span)?
+            }
+            if expected_opt is .Some(elist) {
+                let missing = Vec.new<str>()
+                for ec in elist {
+                    if !seen.contains(ec) { missing.push(ec.clone()) }
+                }
+                if !missing.is_empty() {
+                    fail err_fix(pal.name.span, "E_PALETTE_INCOMPLETE",
+                        "palette '${pal.name.text}' for '${pal.enum_name.text}' is missing cases: ${std.text.join(missing, ", ")}",
+                        "add palette entries for every case of '${pal.enum_name.text}'")
+                }
+            }
+        }
+    }
+}
+
+priv fn match_fk_target_entity(field_name: str, entity_ids_by_type: Map<str, Set<str>>) -> Option<str> {
+    if !field_name.ends_with("_id") { return .None }
+    let stem = field_name[0..field_name.len() - 3].clone()
+    let want = to_upper_snake(stem)
+    for et in entity_ids_by_type.keys_view() {
+        let lo = to_upper_snake(et)
+        if lo == want || lo.ends_with("_$want") { return .Some(et.clone()) }
+    }
+    .None
+}
+
+pub fn check_sample_relational_integrity(modules: Vec<StebeModule>, mut errors: Vec<Problem>) {
+    for m in modules {
+        for sf in m.sample_files {
+            let ids_by_type = Map.new<str, Set<str>>()
+            for sum in sf.summaries {
+                let seen = Set.new<str>()
+                for eid in sum.entity_ids {
+                    if eid.is_empty() || !seen.insert(eid.clone()) {
+                        errors.push(err_fix(span_of(sf.path, 1, 1), "E_DUP_ENTITY_ID",
+                            "sample '${sf.name}' has duplicate or empty ${sum.entity_type}.id '$eid'",
+                            "assign a unique non-empty id to every ${sum.entity_type} entry in '${sf.path}'"))
+                    }
+                }
+                ids_by_type.insert(sum.entity_type.clone(), move seen)
+            }
+            for rf in sf.refs {
+                if rf.target_id.is_empty() { continue }
+                if match_fk_target_entity(rf.field_name, ids_by_type) is .Some(target_type) {
+                    if ids_by_type.lookup(target_type) is .Some(valid_ids) {
+                        if !valid_ids.contains(rf.target_id) {
+                            errors.push(err_fix(span_of(sf.path, 1, 1), "E_DANGLING_REF",
+                                "sample '${sf.name}' record '${rf.entity_type}(${rf.entity_id})' has ${rf.field_name}='${rf.target_id}' which does not exist in $target_type",
+                                "reference a valid $target_type id in '${sf.path}'"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

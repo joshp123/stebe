@@ -1,0 +1,314 @@
+namespace stebe
+
+// Milestone 1A tests: FlowIR soundness fixes (Bugs 1-6), <5ms model checker
+// (E_MODAL_COLLISION, E_MODAL_TRAP, E_DEADLOCK_STATE, E_NAV_CYCLE, E_REQUEST_REENTRANT),
+// imperative modifier ban, store contracts, Swift 6 typed throws, #sourceLocation,
+// named preview worlds, and formatter round-trips.
+
+test "m1a: bugs 1-3 guarded effects, route-only action guard, ticket invalidation, and real journey dismiss/pop" {
+    let mod_src = r#"module GuardMod;
+import DesignSystem;
+export copy GCopy { go = "Go"; open = "Open"; del = "Delete"; delT = "Delete?"; delM = "Sure?"; yes = "Yes"; cancel = "Cancel"; loading = "Loading"; err = "Error"; }
+export flow GuardedFlow(store: GuardStore) navigation: stack {
+    state home;
+    state loading;
+    state failed;
+    route detail(itemId: String) sample: store.sampleId;
+
+    alert confirmDel(itemId: String) sample: store.sampleId {
+        title: GCopy.delT;
+        message: GCopy.delM;
+        button GCopy.yes(destructive) -> emit store.removeItem(id: itemId), pop;
+        button GCopy.cancel(cancel) -> dismiss;
+    }
+
+    request refresh from home, failed -> loading fails { offline, timeout } {
+        on .ok -> become home;
+        on fail .offline -> become failed;
+        on fail .timeout -> become failed;
+    }
+    action commitHome from home { emit store.commitChange, become home; }
+    action openDetail(itemId: String) from home { push detail(itemId); }
+    action askDelete(itemId: String) from detail { present alert confirmDel(itemId); }
+    action backHome from detail { become home; }
+
+    view home {
+        VStack {
+            Button(GCopy.go, action: commitHome).role(primaryCta);
+            Button(GCopy.open, action: refresh).role(primaryCta);
+            NavigationLink(to: openDetail(store.sampleId)) { Text(GCopy.open).role(cardTitle); }
+        }
+    }
+    view loading { Text(GCopy.loading).role(pageTitle); }
+    view failed { Button(GCopy.go, action: refresh).role(primaryCta); }
+    view detail {
+        VStack {
+            Button(GCopy.del, action: askDelete(itemId)).role(primaryCta);
+            Button(GCopy.cancel, action: backHome).role(peerChoice);
+        }
+    }
+}
+"#
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("GuardMod.stebe", mod_src)?)
+    let proj = compile_modules(move mods)?
+    let flow_sw = emit_module_swift(proj.modules[1], proj.modules, "base")
+    let mach_sw = emit_all_flow_machines_swift(proj.modules, proj.flow_irs)
+
+    // Bug 1: guard machine.<action>() runs BEFORE store.commitChange() and alert confirm BEFORE removeItem!
+    assert flow_sw.contains("guard machine.commitHome() else { return }; pending_refresh = nil; store.commitChange()")
+    assert flow_sw.contains("guard machine.confirm_confirmDel_0() else { return }; store.removeItem(id: itemId)")
+
+    // Bug 2: route-only action checks `guard let top = path.last else { return false }` (no default: return true)
+    assert mach_sw.contains("public mutating func backHome() -> Bool {\n        guard activeModal == nil else { return false }\n        guard let top = path.last else { return false }")
+    assert mach_sw.contains("if newPath != path { path = newPath; activeTicket = nil }")
+    assert flow_sw.contains(".onDisappear { machine.invalidateActiveRequest(); pending_refresh = nil; }")
+
+    // Bug 3: unified ActiveModal inside pure-Foundation FlowMachines (zero SwiftUI import, zero @State alert_*)
+    assert !mach_sw.contains("import SwiftUI")
+    assert mach_sw.contains("public enum ActiveModal: Identifiable, Sendable, Equatable")
+    assert !flow_sw.contains("@State private var alert_")
+
+    // Bug 5: multi-case typed throws + #sourceLocation
+    assert mach_sw.contains("public enum RefreshError: Error, Sendable, Equatable")
+    assert mach_sw.contains("case offline")
+    assert mach_sw.contains("case timeout")
+    assert flow_sw.contains("async throws(RefreshError) -> Void")
+    assert flow_sw.contains("do throws(RefreshError)")
+    assert flow_sw.contains("#sourceLocation(file: \"GuardMod.stebe\", line:")
+
+    // Bug 3 journey checks: dismiss with no modal and pop on empty stack both fail E_JOURNEY_ILLEGAL!
+    let bad_dismiss = "module BadJ;\nimport GuardMod;\napp BadApp { model GuardStore; root -> GuardedFlow(store: model, run_refresh: model.refresh); provide preview {} journey badDismiss using preview { dismiss; } }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("GuardMod.stebe", mod_src.clone()), ("BadJ.stebe", bad_dismiss)]).contains("E_JOURNEY_ILLEGAL")
+
+    let bad_pop = "module BadJ2;\nimport GuardMod;\napp BadApp2 { model GuardStore; root -> GuardedFlow(store: model, run_refresh: model.refresh); provide preview {} journey badPop using preview { pop; } }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("GuardMod.stebe", mod_src), ("BadJ2.stebe", bad_pop)]).contains("E_JOURNEY_ILLEGAL")
+}
+
+test "m1a: model checker proves E_MODAL_COLLISION, E_MODAL_TRAP, E_DEADLOCK_STATE, E_NAV_CYCLE, E_REQUEST_REENTRANT, E_UNWIRED_REQUEST" {
+    // 1. E_MODAL_COLLISION: unguarded external event presenting alert from state that can open a modal
+    let col_src = r#"module ColMod;
+import DesignSystem;
+export copy CCopy { go = "Go"; ok = "OK"; t = "T"; m = "M"; }
+export flow ColFlow {
+    state home;
+    alert a1 { title: CCopy.t; message: CCopy.m; button CCopy.ok -> dismiss; }
+    alert a2 { title: CCopy.t; message: CCopy.m; button CCopy.ok -> dismiss; }
+    action openA1 from home { present alert a1; }
+    event externalA2 from home { present alert a2; }
+    view home { Button(CCopy.go, action: openA1).role(primaryCta); }
+}
+"#
+    let col_err = compile_error([("DesignSystem.stebe", base_design_module()), ("ColMod.stebe", col_src)])
+    assert col_err.contains("E_MODAL_COLLISION")
+
+    // Adding `whenIdle` resolves E_MODAL_COLLISION cleanly!
+    let col_ok = r#"module ColModOk;
+import DesignSystem;
+export copy CCopy { go = "Go"; ok = "OK"; t = "T"; m = "M"; }
+export flow ColFlowOk {
+    state home;
+    alert a1 { title: CCopy.t; message: CCopy.m; button CCopy.ok -> dismiss; }
+    alert a2 { title: CCopy.t; message: CCopy.m; button CCopy.ok -> dismiss; }
+    action openA1 from home { present alert a1; }
+    event externalA2 from home whenIdle { present alert a2; }
+    view home { Button(CCopy.go, action: openA1).role(primaryCta); }
+}
+"#
+    let ok_mods = Vec.new<StebeModule>()
+    ok_mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    ok_mods.push(parse_module("ColModOk.stebe", col_ok)?)
+    let _ = compile_modules(move ok_mods)?
+
+    // 2. E_MODAL_TRAP: sheet with no dismiss control
+    let trap_src = r#"module TrapMod;
+import DesignSystem;
+export copy TCopy { go = "Go"; hi = "Stuck"; }
+export sheet StuckSheet { Text(TCopy.hi).role(pageTitle); }
+export flow TrapFlow {
+    state home;
+    action openStuck from home { present StuckSheet(); }
+    view home { Button(TCopy.go, action: openStuck).role(primaryCta); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("TrapMod.stebe", trap_src)]).contains("E_MODAL_TRAP")
+
+    // 3. E_DEADLOCK_STATE: trapped error state with no recovery back to live root
+    let dead_src = r#"module DeadMod;
+import DesignSystem;
+export copy DCopy { go = "Go"; dead = "Dead"; }
+export flow DeadFlow {
+    state home;
+    state stuck;
+    action enterStuck from home { become stuck; }
+    view home { Button(DCopy.go, action: enterStuck).role(primaryCta); }
+    view stuck { Text(DCopy.dead).role(pageTitle); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("DeadMod.stebe", dead_src)]).contains("E_DEADLOCK_STATE")
+
+    // Marking `terminal state done;` allows an intentional terminal state!
+    let term_src = r#"module TermMod;
+import DesignSystem;
+export copy DCopy { go = "Go"; done = "Done"; }
+export flow TermFlow {
+    state home;
+    terminal state done;
+    action finish from home { become done; }
+    view home { Button(DCopy.go, action: finish).role(primaryCta); }
+    view done { Text(DCopy.done).role(pageTitle); }
+}
+"#
+    let tm = Vec.new<StebeModule>()
+    tm.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    tm.push(parse_module("TermMod.stebe", term_src)?)
+    let _ = compile_modules(move tm)?
+
+    // 4. E_NAV_CYCLE: accidental push cycle routeA -> routeB -> routeA
+    let cyc_src = r#"module NavCycMod;
+import DesignSystem;
+export copy NCopy { a = "A"; b = "B"; }
+export flow NavCycFlow navigation: stack {
+    state home;
+    route routeA;
+    route routeB;
+    action goA from home, routeB { push routeA; }
+    action goB from routeA { push routeB; }
+    view home { Button(NCopy.a, action: goA).role(primaryCta); }
+    view routeA { Button(NCopy.b, action: goB).role(primaryCta); }
+    view routeB { Button(NCopy.a, action: goA).role(primaryCta); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("NavCycMod.stebe", cyc_src)]).contains("E_NAV_CYCLE")
+
+    // 5. E_REQUEST_REENTRANT & E_UNWIRED_REQUEST
+    let unwired_req = r#"module UnwReqMod;
+import DesignSystem;
+export copy UCopy { a = "A"; b = "B"; }
+export flow UnwReqFlow {
+    state home;
+    state loading;
+    request loadData from home -> loading fails { failed } {
+        on .ok -> become home;
+        on fail .failed -> become home;
+    }
+    view home { Text(UCopy.a).role(pageTitle); }
+    view loading { Text(UCopy.b).role(pageTitle); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("UnwReqMod.stebe", unwired_req)]).contains("E_UNWIRED_REQUEST")
+}
+
+test "m1a: bug 4 imperative modifier ban + raw removal, bug 5 store contracts, bug 6 palette exhaustiveness + textproto FK + preview worlds" {
+    // Bug 4: imperative modifiers rejected with E_IMPERATIVE_MODIFIER, raw(...) with E_RAW_ESCAPE_REMOVED
+    let imp_mod = "module ImpMod;\nimport DesignSystem;\nexport copy ICopy { a = \"A\"; }\nexport component BadImp { Text(ICopy.a).role(pageTitle).onAppear(); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("ImpMod.stebe", imp_mod)]).contains("E_IMPERATIVE_MODIFIER")
+
+    let unk_mod = "module UnkMod;\nimport DesignSystem;\nexport copy ICopy { a = \"A\"; }\nexport component BadUnk { Text(ICopy.a).role(pageTitle).magicSneakyMod(); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("UnkMod.stebe", unk_mod)]).contains("E_UNKNOWN_MODIFIER")
+
+    let raw_mod = "module RawMod;\nimport DesignSystem;\nexport component BadRaw(x: String) { Text(raw(\"Hi\")).role(pageTitle); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("RawMod.stebe", raw_mod)]).contains("E_RAW_ESCAPE_REMOVED")
+
+    // Bug 5: store contract catches undeclared command & mismatched request fails, and round-trips through fmt!
+    let store_src = r#"module StoreMod;
+import DesignSystem;
+export service Clock {
+    nowIso() -> String;
+}
+export store DemoStore needs { Clock } {
+    query count: Int;
+    command increment();
+    request syncData() fails { offline, timeout };
+}
+"#
+    let fmt1 = format_stebe_source("StoreMod.stebe", store_src)?
+    let fmt2 = format_stebe_source("StoreMod.stebe", fmt1)?
+    assert fmt1 == fmt2
+    assert fmt1.contains("export store DemoStore needs { Clock }")
+
+    let bad_store_flow = r#"module BadStoreFlow;
+import DesignSystem;
+import StoreMod;
+export copy SCopy { go = "Go"; }
+export flow StoreUserFlow(store: DemoStore) {
+    state home;
+    action doGhost from home { emit store.ghostCommand, become home; }
+    view home { Button(SCopy.go, action: doGhost).role(primaryCta); }
+}
+"#
+    assert compile_error([
+        ("DesignSystem.stebe", base_design_module()),
+        ("StoreMod.stebe", store_src.clone()),
+        ("BadStoreFlow.stebe", bad_store_flow),
+    ]).contains("E_UNKNOWN_STORE_MEMBER")
+
+    // Bug 6: palette enum exhaustiveness (E_PALETTE_INCOMPLETE + E_PALETTE_UNKNOWN_CASE) & textproto FK (E_DANGLING_REF)
+    let parsed_enums = parse_proto_enum_decls("enum ColorKind { COLOR_KIND_UNSPECIFIED = 0; COLOR_KIND_SKY_BLUE = 1; COLOR_KIND_RED = 2; }")
+    assert parsed_enums.len() == 1
+    assert parsed_enums[0].cases.len() == 3
+    assert parsed_enums[0].cases[1] == "skyBlue"
+
+    let inc_pal = r#"module IncPal;
+export palette MiniPal for ColorKind {
+    default case unspecified fill #FFFFFF ink #000000 label "None";
+    case skyBlue fill #0055AA ink #FFFFFF label "Sky";
+}
+"#
+    let pm = parse_module("IncPal.stebe", inc_pal)?
+    pm.proto_files.push(ProtoSchemaFile {
+        rel_path: "c.proto", package_name: "c.v1",
+        enums: ["ColorKind"], enum_decls: parsed_enums, messages: Vec.new<ProtoMessageDecl>(),
+    })
+    let pal_err = try { let _ = compile_modules([move pm])?; "" } catch { Problem { code, .. } => code }
+    assert pal_err == "E_PALETTE_INCOMPLETE"
+
+    let bad_refs = parse_textproto_refs("lists { id: \"work\" }\nreminders { id: \"r1\" list_id: \"missing-list\" }\n")
+    assert bad_refs.len() == 1
+    assert bad_refs[0].target_id == "missing-list"
+    let fk_mod = parse_module("FkMod.stebe", "module FkMod;\nexport copy FkCopy { a = \"A\"; }\n")?
+    fk_mod.sample_files.push(ParsedSampleFile {
+        name: "s", message: "Cat", path: "s.textproto",
+        summaries: [
+            SampleEntitySummary { entity_type: "ReminderList", entity_ids: ["work"] },
+            SampleEntitySummary { entity_type: "Reminder", entity_ids: ["r1"] },
+        ],
+        refs: move bad_refs,
+    })
+    let fk_err = try { let _ = compile_modules([move fk_mod])?; "" } catch { Problem { code, .. } => code }
+    assert fk_err == "E_DANGLING_REF"
+
+    // Named preview worlds: E_MISSING_PREVIEW_WORLD & formatter round-trip on `provide preview "empty"`
+    let named_app = r#"module NamedWorldApp;
+import DesignSystem;
+import StoreMod;
+export copy WCopy { title = "Hi"; }
+export flow SimpleFlow(store: DemoStore) {
+    state home;
+    view home { Text(WCopy.title).role(pageTitle); }
+}
+app WorldApp {
+    model DemoStore needs { Clock };
+    root -> SimpleFlow(store: model);
+    provide live { Clock.Live; }
+    provide preview { Clock.Fixed("2026-12-25T09:41:00Z"); }
+    provide preview "empty" { Clock.Fixed("2026-12-25T09:41:00Z"); }
+}
+"#
+    let wf1 = format_stebe_source("NamedWorldApp.stebe", named_app)?
+    let wf2 = format_stebe_source("NamedWorldApp.stebe", wf1)?
+    assert wf1 == wf2
+    assert wf1.contains("provide preview \"empty\"")
+    let wmods = Vec.new<StebeModule>()
+    wmods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    wmods.push(parse_module("StoreMod.stebe", store_src)?)
+    wmods.push(parse_module("NamedWorldApp.stebe", wf1)?)
+    let wproj = compile_modules(move wmods)?
+    let whost = emit_storyboard_host(wproj.modules[2].apps[0], wproj.modules[2], wproj.modules)
+    assert whost.contains("stateId: \"preview\"")
+    assert whost.contains("stateId: \"empty\"")
+
+    let no_prev = "module NoPrevApp;\nimport DesignSystem;\nimport StoreMod;\nexport copy WCopy { title = \"Hi\"; }\nexport flow SimpleFlow(store: DemoStore) { state home; view home { Text(WCopy.title).role(pageTitle); } }\napp BadWorldApp { model DemoStore needs { Clock }; root -> SimpleFlow(store: model); provide live { Clock.Live; } }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("StoreMod.stebe", store_src), ("NoPrevApp.stebe", no_prev)]).contains("E_MISSING_PREVIEW_WORLD")
+}

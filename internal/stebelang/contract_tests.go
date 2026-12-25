@@ -8,23 +8,60 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type contractTestFile struct {
-	path      string
-	hasAtMain bool
+	path        string
+	hasAtMain   bool
+	extraDefines []string
 }
 
-// runContractTests compiles and executes any Swift contract exercises in `<source>/Tests/`
+// runContractTests compiles and executes compiled `.stebe` journey runners
+// (`StebeJourneyRunner.swift`) and Swift store contract exercises in `<source>/Tests/`
 // (`Exercise*.swift` or `*ContractTests.swift` with `@main` or top-level executable checks)
-// against the compiled Swift modules and staged domain stores (excluding `Application.swift`
-// and `StebeStoryboardHost.swift`). Any compile or runtime failure fails `stebe build`.
-func runContractTests(source, moduleName, appSource string) error {
+// against the compiled Swift modules and staged domain stores.
+//
+// An app with neither `Tests/` exercises nor a compiled `StebeJourneyRunner.swift` fails
+// with E_MISSING_VERIFICATION unless `allowUnverified` is explicitly set.
+func runContractTests(source, moduleName, appSource, journeyRunnerPath string, allowUnverified bool) error {
 	tests, err := discoverContractTests(source)
 	if err != nil {
 		return err
+	}
+
+	resolvedJourney := journeyRunnerPath
+	if resolvedJourney == "" {
+		candidate := filepath.Join(appSource, "StebeJourneyRunner.swift")
+		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+			resolvedJourney = candidate
+		}
+	}
+	hasHandWrittenTests := len(tests) > 0
+	compiledJourneyCount := 0
+	if resolvedJourney != "" {
+		raw, rErr := os.ReadFile(resolvedJourney)
+		if rErr != nil {
+			return fmt.Errorf("read compiled journey runner %s: %w", filepath.Base(resolvedJourney), rErr)
+		}
+		content := string(raw)
+		compiledJourneyCount = parseCompiledJourneyCount(content)
+		journeyTest := contractTestFile{
+			path:         resolvedJourney,
+			hasAtMain:    swiftHasAtMain(content),
+			extraDefines: []string{"STEBE_JOURNEY_TEST", "STEBE_JOURNEY_RUNNER"},
+		}
+		// Run compiled .stebe journeys + FlowIR bisimulation first, then hand-written store contract tests.
+		tests = append([]contractTestFile{journeyTest}, tests...)
+	}
+
+	if !hasHandWrittenTests && compiledJourneyCount == 0 {
+		if !allowUnverified {
+			return fmt.Errorf("error[E_MISSING_VERIFICATION]: app %s has no store contract tests in Tests/ and 0 compiled journeys in .stebe\n  fix: add a `journey` in your .stebe app or a store contract test in Tests/Exercise<Store>.swift (or pass --allow-unverified to bypass)", moduleName)
+		}
+		fmt.Fprintf(os.Stderr, "warning[E_MISSING_VERIFICATION]: app %s has no store contract tests in Tests/ and 0 compiled journeys (bypassed via --allow-unverified)\n", moduleName)
 	}
 	if len(tests) == 0 {
 		return nil
@@ -74,9 +111,9 @@ func discoverContractTests(source string) ([]contractTestFile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read contract test %s: %w", name, err)
 		}
-		cleaned := stripSwiftCommentsAndStrings(string(raw))
-		hasMain := atMainPattern.MatchString(cleaned)
-		if !hasMain && swiftTestImportPattern.MatchString(cleaned) {
+		content := string(raw)
+		hasMain := swiftHasAtMain(content)
+		if !hasMain && swiftImportsTestingFramework(content) {
 			// XCTest / Swift Testing suites require a test host rather than standalone execution.
 			continue
 		}
@@ -97,7 +134,7 @@ func collectContractAppSwiftFiles(appSource string) ([]string, error) {
 	files := make([]string, 0, len(all))
 	for _, p := range all {
 		base := filepath.Base(p)
-		if base == "Application.swift" || base == "StebeStoryboardHost.swift" {
+		if base == "Application.swift" || base == "StebeStoryboardHost.swift" || base == "StebeJourneyRunner.swift" {
 			continue
 		}
 		files = append(files, p)
@@ -131,16 +168,17 @@ func resolveMacCatalystTestTarget() (sdkPath string, targetTriple string, err er
 
 func runSingleContractTest(moduleName string, appFiles []string, test contractTestFile, sdkPath, targetTriple string) error {
 	allInputs := append(append([]string(nil), appFiles...), test.path)
-	cacheKey, err := hashSwiftInputs("stebe-contract-v1:"+moduleName+":"+targetTriple+":", allInputs)
+	definesTag := strings.Join(test.extraDefines, ",")
+	cacheKey, err := hashSwiftInputs("stebe-contract-v2:"+moduleName+":"+targetTriple+":"+definesTag+":", allInputs)
 	if err != nil {
 		return err
 	}
-	cacheDir := filepath.Join(os.TempDir(), "stebe-contract-cache-v1")
+	cacheDir := filepath.Join(os.TempDir(), "stebe-contract-cache-v2")
 	cachedBin := filepath.Join(cacheDir, "test-"+cacheKey)
 
 	binPath := cachedBin
 	if info, statErr := os.Stat(cachedBin); statErr != nil || info.IsDir() {
-		tmpDir, err := os.MkdirTemp("", "stebe-contract-test-*")
+		tmpDir, err := os.MkdirTemp("", fmt.Sprintf("stebe-contract-test-%d-*", os.Getpid()))
 		if err != nil {
 			return fmt.Errorf("create temp dir for contract test %s: %w", filepath.Base(test.path), err)
 		}
@@ -171,6 +209,9 @@ func runSingleContractTest(moduleName string, appFiles []string, test contractTe
 			"-swift-version", "6",
 			"-Onone",
 			"-module-name", moduleName,
+		}
+		for _, def := range test.extraDefines {
+			args = append(args, "-D", def)
 		}
 		if test.hasAtMain {
 			args = append(args, "-parse-as-library")
@@ -211,4 +252,21 @@ func runSingleContractTest(moduleName string, appFiles []string, test contractTe
 		fmt.Fprintln(os.Stdout, trimmed)
 	}
 	return nil
+}
+
+// parseCompiledJourneyCount extracts the compiler-emitted `// STEBE_JOURNEY_COUNT: N` header.
+// If the header is absent (e.g. a standalone runner fixture), returns 1.
+func parseCompiledJourneyCount(content string) int {
+	const prefix = "// STEBE_JOURNEY_COUNT:"
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, prefix) {
+			val := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+			if n, err := strconv.Atoi(val); err == nil && n >= 0 {
+				return n
+			}
+			return 0
+		}
+	}
+	return 1
 }

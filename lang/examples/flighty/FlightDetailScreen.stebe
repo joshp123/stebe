@@ -58,7 +58,7 @@ export component FlightDetailContent(flight: FlightRecord, onRequestDelete: effe
                 .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: radius.card, style: .continuous)
-                        .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                        .strokeBorder(color.borderSubtle, lineWidth: 1);
                 }
             }
             slot telemetryCard {
@@ -86,7 +86,7 @@ export component FlightDetailContent(flight: FlightRecord, onRequestDelete: effe
                 .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
-                        .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                        .strokeBorder(color.borderSubtle, lineWidth: 1);
                 }
             }
             slot delayForecastCard {
@@ -110,7 +110,7 @@ export component FlightDetailContent(flight: FlightRecord, onRequestDelete: effe
                 .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
-                        .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                        .strokeBorder(color.borderSubtle, lineWidth: 1);
                 }
             }
             slot inboundPlaneCard {
@@ -128,7 +128,7 @@ export component FlightDetailContent(flight: FlightRecord, onRequestDelete: effe
                 .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
-                        .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                        .strokeBorder(color.borderSubtle, lineWidth: 1);
                 }
             }
             slot aircraftCard {
@@ -147,7 +147,7 @@ export component FlightDetailContent(flight: FlightRecord, onRequestDelete: effe
                 .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
-                        .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                        .strokeBorder(color.borderSubtle, lineWidth: 1);
                 }
             }
             slot deleteAction {
