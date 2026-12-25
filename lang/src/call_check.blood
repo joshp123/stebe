@@ -1,0 +1,125 @@
+namespace stebe
+
+// Validates import acyclicity and call-site parameter labels for Stebe components, sheets, and flows
+// so cycles and missing/misspelled props fail during `stebe-lang check` instead of `swiftc`.
+
+pub fn check_import_cycles(modules: Vec<StebeModule>, idx: SymbolIndex) fails { Problem } {
+    let state = Map.new<str, u64>()
+    let stack = Vec.new<str>()
+    for m in modules {
+        if state.lookup(m.name.text) is .Some(_) { continue }
+        dfs_import_cycle(m.name.text, modules, idx, mut state, mut stack)?
+    }
+}
+
+priv fn dfs_import_cycle(
+    name: str,
+    modules: Vec<StebeModule>,
+    idx: SymbolIndex,
+    mut state: Map<str, u64>,
+    mut stack: Vec<str>,
+) fails { Problem } {
+    state.insert(name.clone(), 1)
+    stack.push(name.clone())
+    if idx.module_by_name.lookup(name) is .Some(mi) {
+        let m = modules[mi]
+        for imp in m.imports {
+            let st = state.lookup(imp.text) ?? 0
+            if st == 1 {
+                let parts = Vec.new<str>()
+                let collecting = false
+                for s in stack {
+                    if s == imp.text { collecting = true }
+                    if collecting { parts.push(s.clone()) }
+                }
+                parts.push(imp.text.clone())
+                fail err_fix(
+                    imp.span,
+                    "E_IMPORT_CYCLE",
+                    "module import cycle detected: ${std.text.join(parts, " -> ")}",
+                    "break the cycle by moving shared tokens, palettes, services, or types into a lower-level module",
+                )
+            }
+            if st == 0 && idx.module_by_name.contains(imp.text) {
+                dfs_import_cycle(imp.text, modules, idx, mut state, mut stack)?
+            }
+        }
+    }
+    let _ = try { stack.pop()? } catch { std.NotFound { .. } => "root" }
+    state.insert(name.clone(), 2)
+}
+
+pub fn check_call_signatures(modules: Vec<StebeModule>, idx: SymbolIndex, mut errors: Vec<Problem>) {
+    let sigs = Map.new<str, Vec<str>>()
+    for m in modules {
+        for c in m.components {
+            let ps = Vec.new<str>()
+            for p in c.params { ps.push(p.name.text.clone()) }
+            sigs.insert("${m.name.text}.${c.name.text}", move ps)
+        }
+        for f in m.flows {
+            let ps = Vec.new<str>()
+            for p in f.params { ps.push(p.name.text.clone()) }
+            for req in f.requests { ps.push("run_${req.name.text}") }
+            sigs.insert("${m.name.text}.${f.name.text}", move ps)
+        }
+    }
+
+    for m in modules {
+        for c in m.components { check_node_calls(c.body, m, idx, sigs, mut errors) }
+        for v in m.variants {
+            if v.is_flow_variant {
+                for fv in v.flow_views { check_node_calls(fv.body, m, idx, sigs, mut errors) }
+            } else {
+                check_node_calls(v.body, m, idx, sigs, mut errors)
+            }
+        }
+        for f in m.flows {
+            for vw in f.views { check_node_calls(vw.body, m, idx, sigs, mut errors) }
+        }
+    }
+}
+
+priv fn lookup_callee_params(name: str, m: StebeModule, idx: SymbolIndex, sigs: Map<str, Vec<str>>) -> Option<Vec<str>> {
+    let local_key = "${m.name.text}.$name"
+    if sigs.lookup(local_key) is .Some(ps) { return .Some(move ps) }
+    for imp in m.imports {
+        let cand = "${imp.text}.$name"
+        if sigs.lookup(cand) is .Some(ps) {
+            if idx.exported_symbols.contains(cand) { return .Some(move ps) }
+        }
+    }
+    .None
+}
+
+priv fn check_node_calls(node: ViewNode, m: StebeModule, idx: SymbolIndex, sigs: Map<str, Vec<str>>, mut errors: Vec<Problem>) {
+    if node.kind == "view" {
+        if lookup_callee_params(node.name.text, m, idx, sigs) is .Some(expected) {
+            let exp_set = Set.new<str>()
+            for e in expected { let _ = exp_set.insert(e.clone()) }
+            let seen = Set.new<str>()
+            for a in node.args {
+                if a.label.is_empty() { continue }
+                if !exp_set.contains(a.label) {
+                    errors.push(err(a.span, "E_CALL_ARGS",
+                        "unknown argument label '${a.label}:' in call to '${node.name.text}'"))
+                }
+                let _ = seen.insert(a.label.clone())
+            }
+            for e in expected {
+                if !seen.contains(e) {
+                    errors.push(err(node.name.span, "E_CALL_ARGS",
+                        "missing required argument '$e:' in call to '${node.name.text}'"))
+                }
+            }
+        }
+    }
+    for md in node.mods {
+        for mc in md.children { check_node_calls(mc, m, idx, sigs, mut errors) }
+    }
+    for ch in node.children { check_node_calls(ch, m, idx, sigs, mut errors) }
+    for ec in node.else_children { check_node_calls(ec, m, idx, sigs, mut errors) }
+    for cl in node.extra_closures {
+        for ch in cl.children { check_node_calls(ch, m, idx, sigs, mut errors) }
+    }
+}

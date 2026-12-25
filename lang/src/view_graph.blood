@@ -1,0 +1,332 @@
+namespace stebe
+
+// Single-source UI control & data-editor graph derived directly from flow view ASTs.
+// Ensures Swift emission, app_graph.pb, map.txt, compare, and viewer/index.html cannot disagree.
+
+pub struct WiredControlEdge {
+    flow_qname: str,
+    from_state: str,
+    control_kind: str, // NavigationLink | ToolbarButton | SwipeAction | ContextMenu | Button | PeerChoices | ChildCallback
+    label_expr: str,
+    action_name: str,
+    action_arg: str,
+    target_kind: str, // push | sheet | alert | dialog | state | pop | popToRoot | request | effect
+    target_name: str,
+    line: u64,
+}
+
+pub struct DataEditorBinding {
+    data_type: str,
+    sheet_qname: str,
+    param_name: str,
+    entry_sites: Vec<str>,
+}
+
+pub fn extract_wired_controls(modules: Vec<StebeModule>) -> Vec<WiredControlEdge> {
+    let edges = Vec.new<WiredControlEdge>()
+    let empty_acts = Map.new<str, ActionDecl>()
+    let empty_reqs = Map.new<str, RequestDecl>()
+    let empty_alerts = Map.new<str, bool>()
+    for m in modules {
+        for c in m.components {
+            let cq = "${m.name.text}.${c.name.text}"
+            let state_lbl = if c.is_sheet { "sheet" } else { "component" }
+            walk_wired_node(
+                c.body, cq, state_lbl, "",
+                empty_acts, empty_reqs, empty_alerts, mut edges,
+            )
+        }
+        for f in m.flows {
+            let fq = "${m.name.text}.${f.name.text}"
+            let act_map = Map.new<str, ActionDecl>()
+            for act in f.actions { act_map.insert(act.name.text.clone(), act.clone()) }
+            let req_map = Map.new<str, RequestDecl>()
+            for req in f.requests { req_map.insert(req.name.text.clone(), req.clone()) }
+            let alert_is_dialog = Map.new<str, bool>()
+            for al in f.alerts { alert_is_dialog.insert(al.name.text.clone(), al.is_dialog) }
+            for vw in f.views {
+                walk_wired_node(
+                    vw.body, fq, vw.state_name.text, "",
+                    act_map, req_map, alert_is_dialog, mut edges,
+                )
+            }
+        }
+    }
+    move edges
+}
+
+priv fn walk_wired_node(
+    node: ViewNode,
+    flow_qname: str,
+    from_state: str,
+    surface_ctx: str,
+    act_map: Map<str, ActionDecl>,
+    req_map: Map<str, RequestDecl>,
+    alert_is_dialog: Map<str, bool>,
+    mut edges: Vec<WiredControlEdge>,
+) {
+    let cur_ctx = if node.name.text == "ToolbarItem" || node.name.text == "ToolbarItemGroup" {
+        "ToolbarButton"
+    } else {
+        surface_ctx.clone()
+    }
+
+    if node.kind == "peerChoices" {
+        let tgt = resolve_target_info(node.peer_action.text, act_map, req_map, alert_is_dialog)
+        edges.push(WiredControlEdge {
+            flow_qname: flow_qname.clone(), from_state: from_state.clone(),
+            control_kind: "PeerChoices", label_expr: node.peer_collection.clone(),
+            action_name: node.peer_action.text.clone(), action_arg: "choice",
+            target_kind: move tgt.0, target_name: move tgt.1, line: node.peer_action.span.line,
+        })
+    } else if node.kind == "view" && node.name.text == "NavigationLink" {
+        for a in node.args {
+            if a.label == "to" {
+                let act_name = a.root_ident.clone()
+                let act_arg = extract_call_arg(a.expr)
+                let lbl = first_child_label(node)
+                let tgt = resolve_target_info(act_name, act_map, req_map, alert_is_dialog)
+                edges.push(WiredControlEdge {
+                    flow_qname: flow_qname.clone(), from_state: from_state.clone(),
+                    control_kind: "NavigationLink", label_expr: move lbl,
+                    action_name: move act_name, action_arg: move act_arg,
+                    target_kind: move tgt.0, target_name: move tgt.1, line: a.span.line,
+                })
+            }
+        }
+    } else if node.kind == "view" && node.name.text == "Button" {
+        let lbl = button_label_expr(node)
+        let kind = if cur_ctx.is_empty() { "Button" } else { cur_ctx.clone() }
+        for a in node.args {
+            if !a.is_action { continue }
+            let tgt = resolve_action_target(a, act_map, req_map, alert_is_dialog)
+            let arg = format_action_arg(a.action_target, a.action_arg, act_map)
+            edges.push(WiredControlEdge {
+                flow_qname: flow_qname.clone(), from_state: from_state.clone(),
+                control_kind: kind.clone(), label_expr: lbl.clone(),
+                action_name: a.action_target.clone(), action_arg: move arg,
+                target_kind: move tgt.0, target_name: move tgt.1, line: a.span.line,
+            })
+        }
+    } else if node.kind == "view" {
+        for a in node.args {
+            if a.is_action {
+                let tgt = resolve_action_target(a, act_map, req_map, alert_is_dialog)
+                let arg = format_action_arg(a.action_target, a.action_arg, act_map)
+                edges.push(WiredControlEdge {
+                    flow_qname: flow_qname.clone(), from_state: from_state.clone(),
+                    control_kind: "ChildCallback", label_expr: "${node.name.text}.${a.label}",
+                    action_name: a.action_target.clone(), action_arg: move arg,
+                    target_kind: move tgt.0, target_name: move tgt.1, line: a.span.line,
+                })
+            } else if act_map.contains(a.expr) || req_map.contains(a.expr) {
+                let tgt = resolve_target_info(a.expr, act_map, req_map, alert_is_dialog)
+                let arg = format_action_arg(a.expr, "", act_map)
+                edges.push(WiredControlEdge {
+                    flow_qname: flow_qname.clone(), from_state: from_state.clone(),
+                    control_kind: "ChildCallback", label_expr: "${node.name.text}.${a.label}",
+                    action_name: a.expr.clone(), action_arg: move arg,
+                    target_kind: move tgt.0, target_name: move tgt.1, line: a.span.line,
+                })
+            }
+        }
+    }
+
+    for md in node.mods {
+        let mod_ctx = if md.name.text == "toolbar" { "ToolbarButton" }
+            else if md.name.text == "swipeActions" { "SwipeAction" }
+            else if md.name.text == "contextMenu" { "ContextMenu" }
+            else { cur_ctx }
+        for mc in md.children {
+            walk_wired_node(mc, flow_qname, from_state, mod_ctx, act_map, req_map, alert_is_dialog, mut edges)
+        }
+    }
+    for ch in node.children {
+        walk_wired_node(ch, flow_qname, from_state, cur_ctx, act_map, req_map, alert_is_dialog, mut edges)
+    }
+    for ec in node.else_children {
+        walk_wired_node(ec, flow_qname, from_state, cur_ctx, act_map, req_map, alert_is_dialog, mut edges)
+    }
+    for cl in node.extra_closures {
+        for ch in cl.children {
+            walk_wired_node(ch, flow_qname, from_state, cur_ctx, act_map, req_map, alert_is_dialog, mut edges)
+        }
+    }
+}
+
+priv fn resolve_action_target(
+    a: ViewArg,
+    act_map: Map<str, ActionDecl>,
+    req_map: Map<str, RequestDecl>,
+    alert_is_dialog: Map<str, bool>,
+) -> (str, str) {
+    if a.action_target == "dismiss" {
+        return ("dismiss", "dismiss")
+    }
+    if act_map.contains(a.action_target) || req_map.contains(a.action_target) {
+        return resolve_target_info(a.action_target, act_map, req_map, alert_is_dialog)
+    }
+    let call_s = if a.action_arg.is_empty() { a.action_target.clone() } else { "${a.action_target}(${a.action_arg})" }
+    if a.action_dismiss {
+        return ("effect", "$call_s+dismiss")
+    }
+    ("effect", move call_s)
+}
+
+priv fn format_action_arg(name: str, call_arg: str, act_map: Map<str, ActionDecl>) -> str {
+    if act_map.lookup(name) is .Some(act) {
+        if act.present_sheet is .Some(_) && !act.present_args.is_empty() {
+            let parts = Vec.new<str>()
+            for pa in act.present_args {
+                if pa.label.is_empty() { parts.push(pa.expr.clone()) }
+                else { parts.push("${pa.label}=${pa.expr}") }
+            }
+            let bind_s = std.text.join(parts, ", ")
+            if call_arg.is_empty() { return "[$bind_s]" }
+            return "$call_arg [$bind_s]"
+        }
+    }
+    call_arg.clone()
+}
+
+priv fn resolve_target_info(
+    name: str,
+    act_map: Map<str, ActionDecl>,
+    req_map: Map<str, RequestDecl>,
+    alert_is_dialog: Map<str, bool>,
+) -> (str, str) {
+    if act_map.lookup(name) is .Some(act) {
+        if act.present_alert is .Some(al) {
+            let k = if alert_is_dialog.lookup(al.text) == .Some(true) { "dialog" } else { "alert" }
+            return (k, al.text.clone())
+        }
+        if act.present_sheet is .Some(sh) { return ("sheet", sh.text.clone()) }
+        if !act.nav_op.is_empty() {
+            let t = if act.target_state.text.is_empty() { act.nav_op.clone() } else { act.target_state.text.clone() }
+            return (act.nav_op.clone(), move t)
+        }
+        return ("state", act.target_state.text.clone())
+    }
+    if req_map.lookup(name) is .Some(req) {
+        return ("request", req.pending_state.text.clone())
+    }
+    ("effect", name.clone())
+}
+
+priv fn extract_call_arg(expr: str) -> str {
+    let lp = 0u64
+    let i = 0u64
+    while i < expr.len() {
+        if expr.byte(i) == 40 { lp = i; break }
+        i += 1
+    }
+    if lp == 0 || expr.len() <= lp + 2 { return "" }
+    expr[lp + 1..expr.len() - 1].clone()
+}
+
+priv fn button_label_expr(node: ViewNode) -> str {
+    for a in node.args {
+        if !a.is_action && a.label.is_empty() { return a.expr.clone() }
+    }
+    first_child_label(node)
+}
+
+priv fn is_layout_container(name: str) -> bool {
+    name == "HStack" || name == "VStack" || name == "ZStack" || name == "Group"
+        || name == "LazyVStack" || name == "LazyHStack" || name == "ScrollView"
+}
+
+priv fn first_child_label(node: ViewNode) -> str {
+    let icon_fallback = ""
+    let comp_fallback = ""
+    for ch in node.children {
+        if ch.kind == "view" && (ch.name.text == "Label" || ch.name.text == "Text") {
+            for a in ch.args {
+                if a.label.is_empty() { return a.expr.clone() }
+            }
+        }
+        if ch.kind == "view" && ch.name.text == "Icon" {
+            for a in ch.args {
+                if a.label.is_empty() && icon_fallback.is_empty() { icon_fallback = a.expr.clone() }
+            }
+            continue
+        }
+        if ch.kind == "view" && is_layout_container(ch.name.text) {
+            let nested = first_child_label(ch)
+            if !nested.is_empty() && !is_layout_container(nested) { return move nested }
+            continue
+        }
+        if ch.kind == "view" {
+            for a in ch.args {
+                if a.label == "title" || a.label == "label" { return a.expr.clone() }
+            }
+            if comp_fallback.is_empty() { comp_fallback = ch.name.text.clone() }
+            continue
+        }
+        let nested = first_child_label(ch)
+        if !nested.is_empty() { return move nested }
+    }
+    if !icon_fallback.is_empty() { return move icon_fallback }
+    if !comp_fallback.is_empty() { return move comp_fallback }
+    node.name.text.clone()
+}
+
+pub fn check_wired_actions_for_flow(
+    f: FlowDecl,
+    flow_qname: str,
+    edges: Vec<WiredControlEdge>,
+    mut errors: Vec<Problem>,
+) {
+    let wired = Set.new<str>()
+    for e in edges {
+        if e.flow_qname == flow_qname {
+            let _ = wired.insert("${e.from_state}::${e.action_name}")
+        }
+    }
+    for act in f.actions {
+        if act.is_event { continue }
+        for fs in act.from_states {
+            let key = "${fs.text}::${act.name.text}"
+            if !wired.contains(key) {
+                errors.push(err(act.name.span, "E_UNWIRED_ACTION",
+                    "action '${act.name.text}' is declared from '${fs.text}' in '${f.name.text}' but no control in view '${fs.text}' invokes it (use 'event' if system-triggered)"))
+            }
+        }
+    }
+}
+
+pub fn extract_data_editor_bindings(
+    modules: Vec<StebeModule>,
+    edges: Vec<WiredControlEdge>,
+) -> Vec<DataEditorBinding> {
+    let out = Vec.new<DataEditorBinding>()
+    let known_data = Set.new<str>()
+    for m in modules {
+        for pf in m.proto_files {
+            for msg in pf.messages { let _ = known_data.insert(msg.name.clone()) }
+        }
+    }
+    for m in modules {
+        for c in m.components {
+            if !c.is_sheet { continue }
+            let sq = "${m.name.text}.${c.name.text}"
+            for p in c.params {
+                if p.is_effect || !known_data.contains(p.ty) { continue }
+                let sites = Vec.new<str>()
+                for e in edges {
+                    if e.target_kind == "sheet" && e.target_name == c.name.text {
+                        let arg_part = if e.action_arg.is_empty() { "" } else { "(${e.action_arg})" }
+                        sites.push("${e.flow_qname}.${e.from_state} [${e.control_kind} ${e.label_expr} -> ${e.action_name}$arg_part]")
+                    }
+                }
+                out.push(DataEditorBinding {
+                    data_type: p.ty.clone(),
+                    sheet_qname: sq.clone(),
+                    param_name: p.name.text.clone(),
+                    entry_sites: move sites,
+                })
+            }
+        }
+    }
+    move out
+}

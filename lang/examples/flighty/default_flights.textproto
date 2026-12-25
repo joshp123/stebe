@@ -1,0 +1,417 @@
+# Protobuf Text Format sample for flighty.v1.FlightyCatalog
+# Raw flight records and alert channel preferences only.
+# Every Passport stat (totals, miles, hours, countries, airports, airlines, delays, rankings) is computed live.
+
+alert_profile: ALERT_PROFILE_ALL
+last_calendar_sync_iso: "2026-12-25T11:24:00Z"
+calendar_account: "iCloud & Work · traveler@example.com"
+
+flights {
+  id: "kl-861-20261225"
+  flight_number: "KL 861"
+  airline: "KLM Royal Dutch"
+  airline_code: "KL"
+  aircraft_model: "Boeing 787-9 Dreamliner"
+  aircraft_registration: "PH-BHA"
+  aircraft_age_years: 6.4
+  origin_code: "AMS"
+  origin_city: "Amsterdam"
+  origin_country: "NL"
+  dest_code: "HND"
+  dest_city: "Tokyo Haneda"
+  dest_country: "JP"
+  departure_iso: "2026-12-25T14:35:00Z"
+  arrival_iso: "2026-12-26T03:20:00Z"
+  dep_time_display: "14:35"
+  arr_time_display: "09:20+1"
+  date_label: "Fri, 25 Dec"
+  dep_terminal: "T2"
+  dep_gate: "E18"
+  arr_terminal: "T3"
+  arr_gate: "142"
+  baggage_belt: "Belt 4"
+  seat: "14A"
+  status: FLIGHT_STATUS_IN_FLIGHT
+  delay_minutes: 0
+  distance_miles: 5786
+  duration_minutes: 765
+  progress: 0.42
+  on_time_percent: 92
+  delay_reason: "Clear departure slot at Schiphol; inbound jet arrived 18m early."
+  inbound_flight_number: "KL 642"
+  inbound_route: "JFK -> AMS · KL 642"
+  inbound_status: "Landed 18m early at Gate E18"
+}
+
+flights {
+  id: "ba-431-20261229"
+  flight_number: "BA 431"
+  airline: "British Airways"
+  airline_code: "BA"
+  aircraft_model: "Airbus A320neo"
+  aircraft_registration: "G-TTNA"
+  aircraft_age_years: 4.8
+  origin_code: "AMS"
+  origin_city: "Amsterdam"
+  origin_country: "NL"
+  dest_code: "LHR"
+  dest_city: "London Heathrow"
+  dest_country: "GB"
+  departure_iso: "2026-12-29T08:40:00Z"
+  arrival_iso: "2026-12-29T10:05:00Z"
+  dep_time_display: "08:40"
+  arr_time_display: "09:05"
+  date_label: "Tue, 29 Dec"
+  dep_terminal: "T3"
+  dep_gate: "D24"
+  arr_terminal: "T5"
+  arr_gate: "A11"
+  baggage_belt: "Belt 7"
+  seat: "6F"
+  status: FLIGHT_STATUS_DELAYED
+  delay_minutes: 25
+  distance_miles: 230
+  duration_minutes: 85
+  progress: 0.14
+  on_time_percent: 61
+  delay_reason: "Heathrow arrival flow spacing from gusty crosswinds."
+  inbound_flight_number: "BA 430"
+  inbound_route: "LHR -> AMS · BA 430"
+  inbound_status: "En route · 22m behind schedule"
+}
+
+flights {
+  id: "lx-725-20270102"
+  flight_number: "LX 725"
+  airline: "SWISS"
+  airline_code: "LX"
+  aircraft_model: "Airbus A220-300"
+  aircraft_registration: "HB-JCM"
+  aircraft_age_years: 5.1
+  origin_code: "AMS"
+  origin_city: "Amsterdam"
+  origin_country: "NL"
+  dest_code: "ZRH"
+  dest_city: "Zurich"
+  dest_country: "CH"
+  departure_iso: "2027-01-02T19:50:00Z"
+  arrival_iso: "2027-01-02T21:20:00Z"
+  dep_time_display: "19:50"
+  arr_time_display: "21:20"
+  date_label: "Sat, 2 Jan"
+  dep_terminal: "T1"
+  dep_gate: "B12"
+  arr_terminal: "T1"
+  arr_gate: "A72"
+  baggage_belt: "Belt 2"
+  seat: "9A"
+  status: FLIGHT_STATUS_ON_TIME
+  delay_minutes: 0
+  distance_miles: 375
+  duration_minutes: 90
+  progress: 0.0
+  on_time_percent: 89
+  delay_reason: "No weather or Eurocontrol slot constraints reported."
+  inbound_flight_number: "LX 724"
+  inbound_route: "ZRH -> AMS · LX 724"
+  inbound_status: "Scheduled on time at Gate B12"
+}
+
+flights {
+  id: "sq-323-20261114"
+  flight_number: "SQ 323"
+  airline: "Singapore Airlines"
+  airline_code: "SQ"
+  aircraft_model: "Airbus A350-900"
+  aircraft_registration: "9V-SMW"
+  aircraft_age_years: 5.9
+  origin_code: "AMS"
+  origin_city: "Amsterdam"
+  origin_country: "NL"
+  dest_code: "SIN"
+  dest_city: "Singapore Changi"
+  dest_country: "SG"
+  departure_iso: "2026-11-14T10:25:00Z"
+  arrival_iso: "2026-11-14T22:55:00Z"
+  dep_time_display: "10:25"
+  arr_time_display: "05:55+1"
+  date_label: "Sat, 14 Nov"
+  dep_terminal: "T3"
+  dep_gate: "G05"
+  arr_terminal: "T3"
+  arr_gate: "B04"
+  baggage_belt: "Belt 43"
+  seat: "19K"
+  status: FLIGHT_STATUS_LANDED
+  delay_minutes: -11
+  distance_miles: 6535
+  duration_minutes: 750
+  progress: 1.0
+  on_time_percent: 95
+  delay_reason: "Tailwinds across Bay of Bengal cut 11m off cruise."
+  inbound_flight_number: "SQ 324"
+  inbound_route: "SIN -> AMS · SQ 324"
+  inbound_status: "Completed on schedule"
+}
+
+flights {
+  id: "ua-901-20261002"
+  flight_number: "UA 901"
+  airline: "United Airlines"
+  airline_code: "UA"
+  aircraft_model: "Boeing 777-200ER"
+  aircraft_registration: "N78004"
+  aircraft_age_years: 16.2
+  origin_code: "LHR"
+  origin_city: "London Heathrow"
+  origin_country: "GB"
+  dest_code: "SFO"
+  dest_city: "San Francisco"
+  dest_country: "US"
+  departure_iso: "2026-10-02T13:55:00Z"
+  arrival_iso: "2026-10-03T01:10:00Z"
+  dep_time_display: "13:55"
+  arr_time_display: "17:10"
+  date_label: "Fri, 2 Oct"
+  dep_terminal: "T2"
+  dep_gate: "B44"
+  arr_terminal: "Intl"
+  arr_gate: "G06"
+  baggage_belt: "Belt 11"
+  seat: "8L"
+  status: FLIGHT_STATUS_LANDED
+  delay_minutes: -4
+  distance_miles: 5367
+  duration_minutes: 675
+  progress: 1.0
+  on_time_percent: 84
+  delay_reason: "Smooth North Atlantic polar track."
+  inbound_flight_number: "UA 930"
+  inbound_route: "SFO -> LHR · UA 930"
+  inbound_status: "Completed on schedule"
+}
+
+flights {
+  id: "kl-1007-20260718"
+  flight_number: "KL 1007"
+  airline: "KLM Royal Dutch"
+  airline_code: "KL"
+  aircraft_model: "Boeing 787-9 Dreamliner"
+  aircraft_registration: "PH-BHD"
+  aircraft_age_years: 7.1
+  origin_code: "AMS"
+  origin_city: "Amsterdam"
+  origin_country: "NL"
+  dest_code: "LHR"
+  dest_city: "London Heathrow"
+  dest_country: "GB"
+  departure_iso: "2026-07-18T08:15:00Z"
+  arrival_iso: "2026-07-18T09:35:00Z"
+  dep_time_display: "08:15"
+  arr_time_display: "08:35"
+  date_label: "Sat, 18 Jul"
+  dep_terminal: "T2"
+  dep_gate: "D41"
+  arr_terminal: "T4"
+  arr_gate: "08"
+  baggage_belt: "Belt 3"
+  seat: "4A"
+  status: FLIGHT_STATUS_LANDED
+  delay_minutes: 18
+  distance_miles: 230
+  duration_minutes: 80
+  progress: 1.0
+  on_time_percent: 78
+  delay_reason: "Brief runway holding pattern over Lambourne."
+  inbound_flight_number: "KL 1000"
+  inbound_route: "LHR -> AMS · KL 1000"
+  inbound_status: "Completed"
+}
+
+flights {
+  id: "af-1641-20260410"
+  flight_number: "AF 1641"
+  airline: "Air France"
+  airline_code: "AF"
+  aircraft_model: "Airbus A220-300"
+  aircraft_registration: "F-HZUL"
+  aircraft_age_years: 3.2
+  origin_code: "AMS"
+  origin_city: "Amsterdam"
+  origin_country: "NL"
+  dest_code: "CDG"
+  dest_city: "Paris Charles de Gaulle"
+  dest_country: "FR"
+  departure_iso: "2026-04-10T16:20:00Z"
+  arrival_iso: "2026-04-10T17:45:00Z"
+  dep_time_display: "16:20"
+  arr_time_display: "17:45"
+  date_label: "Fri, 10 Apr"
+  dep_terminal: "T1"
+  dep_gate: "C12"
+  arr_terminal: "2F"
+  arr_gate: "F32"
+  baggage_belt: "Belt 21"
+  seat: "11C"
+  status: FLIGHT_STATUS_LANDED
+  delay_minutes: 0
+  distance_miles: 247
+  duration_minutes: 85
+  progress: 1.0
+  on_time_percent: 91
+  delay_reason: "On-time departure and smooth European corridor."
+  inbound_flight_number: "AF 1640"
+  inbound_route: "CDG -> AMS · AF 1640"
+  inbound_status: "Completed"
+}
+
+flights {
+  id: "kl-641-20251109"
+  flight_number: "KL 641"
+  airline: "KLM Royal Dutch"
+  airline_code: "KL"
+  aircraft_model: "Boeing 787-9 Dreamliner"
+  aircraft_registration: "PH-BHF"
+  aircraft_age_years: 5.5
+  origin_code: "AMS"
+  origin_city: "Amsterdam"
+  origin_country: "NL"
+  dest_code: "JFK"
+  dest_city: "New York JFK"
+  dest_country: "US"
+  departure_iso: "2025-11-09T13:20:00Z"
+  arrival_iso: "2025-11-09T21:40:00Z"
+  dep_time_display: "13:20"
+  arr_time_display: "16:40"
+  date_label: "Sun, 9 Nov 2025"
+  dep_terminal: "T2"
+  dep_gate: "E09"
+  arr_terminal: "T4"
+  arr_gate: "B26"
+  baggage_belt: "Belt 8"
+  seat: "12K"
+  status: FLIGHT_STATUS_LANDED
+  delay_minutes: 34
+  distance_miles: 3639
+  duration_minutes: 500
+  progress: 1.0
+  on_time_percent: 74
+  delay_reason: "De-icing queue at Schiphol before pushback."
+  inbound_flight_number: "KL 644"
+  inbound_route: "JFK -> AMS · KL 644"
+  inbound_status: "Completed"
+}
+
+flights {
+  id: "sq-321-20250821"
+  flight_number: "SQ 321"
+  airline: "Singapore Airlines"
+  airline_code: "SQ"
+  aircraft_model: "Airbus A350-900"
+  aircraft_registration: "9V-SMR"
+  aircraft_age_years: 6.8
+  origin_code: "LHR"
+  origin_city: "London Heathrow"
+  origin_country: "GB"
+  dest_code: "SIN"
+  dest_city: "Singapore Changi"
+  dest_country: "SG"
+  departure_iso: "2025-08-21T21:05:00Z"
+  arrival_iso: "2025-08-22T10:15:00Z"
+  dep_time_display: "21:05"
+  arr_time_display: "18:15+1"
+  date_label: "Thu, 21 Aug 2025"
+  dep_terminal: "T2"
+  dep_gate: "B46"
+  arr_terminal: "T3"
+  arr_gate: "A10"
+  baggage_belt: "Belt 41"
+  seat: "17A"
+  status: FLIGHT_STATUS_LANDED
+  delay_minutes: -6
+  distance_miles: 6765
+  duration_minutes: 790
+  progress: 1.0
+  on_time_percent: 93
+  delay_reason: "Early arrival into Changi Terminal 3."
+  inbound_flight_number: "SQ 308"
+  inbound_route: "SIN -> LHR · SQ 308"
+  inbound_status: "Completed"
+}
+
+flights {
+  id: "tp-671-20250504"
+  flight_number: "TP 671"
+  airline: "TAP Air Portugal"
+  airline_code: "TP"
+  aircraft_model: "Airbus A320neo"
+  aircraft_registration: "CS-TVI"
+  aircraft_age_years: 4.1
+  origin_code: "AMS"
+  origin_city: "Amsterdam"
+  origin_country: "NL"
+  dest_code: "LIS"
+  dest_city: "Lisbon"
+  dest_country: "PT"
+  departure_iso: "2025-05-04T12:15:00Z"
+  arrival_iso: "2025-05-04T15:10:00Z"
+  dep_time_display: "12:15"
+  arr_time_display: "14:10"
+  date_label: "Sun, 4 May 2025"
+  dep_terminal: "T1"
+  dep_gate: "C16"
+  arr_terminal: "T1"
+  arr_gate: "S14"
+  baggage_belt: "Belt 5"
+  seat: "5C"
+  status: FLIGHT_STATUS_LANDED
+  delay_minutes: 12
+  distance_miles: 1150
+  duration_minutes: 175
+  progress: 1.0
+  on_time_percent: 82
+  delay_reason: "Minor ATC slot delay over Bay of Biscay."
+  inbound_flight_number: "TP 670"
+  inbound_route: "LIS -> AMS · TP 670"
+  inbound_status: "Completed"
+}
+
+alert_channels {
+  id: "gate-changes"
+  title: "Gate & Terminal Changes"
+  subtitle: "Instant push the second airport boards update"
+  badge_label: "INSTANT"
+  is_enabled: true
+  is_critical: true
+  is_pro: false
+}
+
+alert_channels {
+  id: "atc-delay-forecast"
+  title: "ATC Delay Forecast"
+  subtitle: "Early warnings 6+ hours before airline alerts"
+  badge_label: "PRO"
+  is_enabled: true
+  is_critical: true
+  is_pro: true
+}
+
+alert_channels {
+  id: "inbound-plane"
+  title: "Where's My Plane? Radar"
+  subtitle: "Track your inbound aircraft 25 hours ahead"
+  badge_label: "PRO"
+  is_enabled: true
+  is_critical: false
+  is_pro: true
+}
+
+alert_channels {
+  id: "baggage-carousel"
+  title: "Baggage Belt Assignments"
+  subtitle: "Carousel alert on touchdown before deplaning"
+  badge_label: "LIVE"
+  is_enabled: true
+  is_critical: false
+  is_pro: false
+}

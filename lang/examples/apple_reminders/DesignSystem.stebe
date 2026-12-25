@@ -1,0 +1,258 @@
+module DesignSystem;
+import SchemaAndWorld;
+
+export tokens {
+    color ground system.groupedBackground;
+    color card system.secondaryGroupedBackground;
+    color ink system.primary;
+    color muted system.secondary;
+    color subtle system.tertiary;
+    color accent system.blue;
+    color todayBlue system.blue;
+    color scheduledRed system.red;
+    color flaggedOrange system.orange;
+    color completedGray system.gray;
+    color allDark #2C2C2E #636366;
+    color badgeWhite #FFFFFF #FFFFFF;
+    color dangerRed system.red;
+    color todayTileStart #3396FF #2685F0;
+    color todayTileEnd #0062DE #0854C0;
+    color scheduledTileStart #F75C58 #E84D4A;
+    color scheduledTileEnd #D22931 #BC2129;
+    color allTileStart #5D6066 #4F5259;
+    color allTileEnd #232529 #222429;
+    color flaggedTileStart #E37800 #DC7300;
+    color flaggedTileEnd #C05500 #B44F00;
+    color completedTileStart #80848D #6A6E77;
+    color completedTileEnd #585C64 #44474F;
+    color fabBlue #0071EB #0A6CFF;
+
+    pair badgeWhite on allDark;
+    pair badgeWhite on todayTileEnd;
+    pair badgeWhite on scheduledTileEnd;
+    pair badgeWhite on allTileEnd;
+    pair badgeWhite on flaggedTileEnd;
+    pair badgeWhite on completedTileEnd;
+    pair badgeWhite on fabBlue;
+
+    type smartCount .title bold rounded rank 5;
+    type heroBadgeIcon .title bold rank 5;
+    type smartGlyph .title2 semibold rank 4;
+    type fabGlyph .title2 semibold rank 4;
+    type sectionHead .title3 bold rank 4;
+    type rowTitle .body rank 3;
+    type smartLabel .subheadline semibold rank 2;
+    type rowMeta .footnote rank 1;
+    type badgeGlyph .footnote semibold rank 1;
+
+    space xxs 2;
+    space xs 4;
+    space tight 8;
+    space gutter 12;
+    space tileInset 14;
+    space standard 16;
+    space section 20;
+    space listDividerInset 58;
+
+    radius badge 6;
+    radius card 14;
+    radius smartTile 20;
+
+    hitTarget tap 44;
+
+    icon addCircle "plus.circle.fill";
+    icon addList "text.badge.plus";
+    icon plus "plus";
+    icon deleteCircle "minus.circle.fill";
+    icon today "calendar";
+    icon scheduled "calendar.badge.clock";
+    icon allTray "tray.fill";
+    icon flagged "flag.fill";
+    icon unflag "flag.slash.fill";
+    icon completed "checkmark";
+    icon circle "circle";
+    icon checkmarkCircle "checkmark.circle.fill";
+    icon info "info.circle";
+    icon chevron "chevron.right";
+    icon trash "trash";
+    icon repeatRule "repeat";
+    icon locationPin "location.fill";
+    icon errorOctagon "exclamationmark.octagon";
+    icon search "magnifyingglass";
+}
+
+export palette ReminderListPalette for ReminderListColor {
+    default case unspecified fill #0066D6 #0A6CFF ink #FFFFFF label "Blue";
+    case blue fill #0066D6 #0A6CFF ink #FFFFFF label "Blue";
+    case red fill #D72620 #D92B22 ink #FFFFFF label "Red";
+    case orange fill #FF9500 #FF9F0A ink #000000 label "Orange";
+    case yellow fill #FFCC00 #FFD60A ink #000000 label "Yellow";
+    case green fill #1F7A36 #30D158 ink #FFFFFF #000000 label "Green";
+    case teal fill #007C91 #40C8E0 ink #FFFFFF #000000 label "Teal";
+    case indigo fill #4F4CC8 #5E5CE6 ink #FFFFFF label "Indigo";
+    case purple fill #8944AB #9F4CD1 ink #FFFFFF label "Purple";
+    case pink fill #D91E5B #D9205E ink #FFFFFF label "Pink";
+    case gray fill #5E6670 #6C7580 ink #FFFFFF label "Gray";
+}
+
+export role smartTileCount {
+    type: smartCount;
+    color: badgeWhite;
+    align: trailing;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role smartTileTitle {
+    type: smartLabel;
+    color: badgeWhite;
+    align: leading;
+    lineLimit: 1;
+}
+
+export role smartTileIcon {
+    type: smartGlyph;
+    color: badgeWhite;
+    align: leading;
+}
+
+export role floatingAddButton {
+    type: fabGlyph;
+    color: badgeWhite;
+    minHit: tap;
+    align: center;
+}
+
+export role deleteListButton {
+    type: sectionHead;
+    color: dangerRed;
+    minHit: tap;
+    buttonStyle: plain;
+    align: center;
+}
+
+export role badgeIconGlyph {
+    type: badgeGlyph;
+    color: badgeWhite;
+    align: center;
+}
+
+export role listBadgeIcon {
+    type: badgeGlyph;
+    align: center;
+}
+
+export role heroListIcon {
+    type: heroBadgeIcon;
+    align: center;
+}
+
+export role sectionHeading {
+    type: sectionHead;
+    color: ink;
+    align: leading;
+    lineLimit: 1;
+}
+
+export role groupSectionHeading {
+    type: sectionHead;
+    align: leading;
+    lineLimit: 1;
+}
+
+export role listRowTitle {
+    type: rowTitle;
+    color: ink;
+    align: leading;
+    lineLimit: 1;
+}
+
+export role listRowCount {
+    type: rowTitle;
+    color: muted;
+    align: trailing;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role listChevron {
+    type: rowMeta;
+    color: subtle;
+    align: center;
+}
+
+export role reminderTitle {
+    type: rowTitle;
+    color: ink;
+    align: leading;
+}
+
+export role reminderTitleCompleted {
+    type: rowTitle;
+    color: muted;
+    align: leading;
+    strikethrough: true;
+}
+
+export role reminderNotes {
+    type: rowMeta;
+    color: muted;
+    align: leading;
+    lineLimit: 2;
+}
+
+export role reminderDueDate {
+    type: rowMeta;
+    color: muted;
+    align: leading;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role reminderOverdueDate {
+    type: rowMeta;
+    color: scheduledRed;
+    align: leading;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role reminderListTag {
+    type: rowMeta;
+    color: muted;
+    align: leading;
+    lineLimit: 1;
+}
+
+export role checkCircleButton {
+    type: sectionHead;
+    minHit: tap;
+    buttonStyle: plain;
+    align: center;
+}
+
+export role infoIconButton {
+    type: rowTitle;
+    color: accent;
+    minHit: tap;
+    buttonStyle: plain;
+    align: center;
+}
+
+export role flagBadgeIcon {
+    type: rowMeta;
+    color: flaggedOrange;
+    align: center;
+}
+
+export role statusSecondary {
+    type: rowTitle;
+    color: muted;
+    align: center;
+}
+
+export role errorBannerText {
+    type: rowMeta;
+    color: dangerRed;
+    align: leading;
+}

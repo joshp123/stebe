@@ -1,0 +1,272 @@
+namespace stebe
+
+pub struct Parser {
+    file: str,
+    tokens: Vec<Token>,
+    pos: u64,
+    strict_semi: bool,
+    for_fmt: bool,
+}
+
+pub fn make_parser(file: str, move tokens: Vec<Token>) -> Parser {
+    Parser { file: file.clone(), tokens: move tokens, pos: 0, strict_semi: true, for_fmt: false }
+}
+
+pub fn make_fmt_parser(file: str, move tokens: Vec<Token>) -> Parser {
+    Parser { file: file.clone(), tokens: move tokens, pos: 0, strict_semi: false, for_fmt: true }
+}
+
+pub fn Parser.expect_semi(mut p: Parser) fails { Problem } {
+    if p.eat(";") { return }
+    if !p.strict_semi { return }
+    let t = p.at()
+    fail err_fix(
+        t.span,
+        "E_MISSING_SEMICOLON",
+        "expected ';' at end of statement, got '${t.text}'",
+        "add ';' at the end of the statement or run 'stebe fmt'",
+    )
+}
+
+pub fn Parser.reject_block_semi(mut p: Parser) fails { Problem } {
+    if p.at().text != ";" { return }
+    if !p.strict_semi {
+        p.pos += 1
+        return
+    }
+    let t = p.at()
+    fail err_fix(
+        t.span,
+        "E_UNEXPECTED_SEMICOLON",
+        "unexpected ';' after block construct '}'",
+        "remove ';' after '}' (blocks end at '}', and modifier chains attach directly after '}')",
+    )
+}
+
+pub fn Parser.at(p: Parser) -> Token {
+    p.tokens[p.pos].clone()
+}
+
+pub fn Parser.peek(p: Parser, offset: u64) -> Token {
+    let idx = p.pos + offset
+    if idx >= p.tokens.len() { return p.tokens[p.tokens.len() - 1].clone() }
+    p.tokens[idx].clone()
+}
+
+pub fn Parser.eat(mut p: Parser, word: str) -> bool {
+    if p.tokens[p.pos].text != word { return false }
+    p.pos += 1
+    true
+}
+
+pub fn Parser.expect(mut p: Parser, word: str) fails { Problem } {
+    if !p.eat(word) {
+        let t = p.at()
+        fail err(t.span, "E_PARSE", "expected '$word', got '${t.text}'")
+    }
+}
+
+pub fn Parser.expect_ident(mut p: Parser) -> Token fails { Problem } {
+    let t = p.at()
+    if t.kind != TokenKind.Ident {
+        fail err(t.span, "E_PARSE", "expected identifier, got '${t.text}'")
+    }
+    p.pos += 1
+    move t
+}
+
+pub fn Parser.expect_number(mut p: Parser) -> u64 fails { Problem } {
+    let t = p.at()
+    if t.kind != TokenKind.Number {
+        fail err(t.span, "E_PARSE", "expected integer number, got '${t.text}'")
+    }
+    p.pos += 1
+    try { std.num.parse_u64(t.text)? } catch {
+        _ => fail err(t.span, "E_PARSE", "invalid integer '${t.text}'")
+    }
+}
+
+pub fn Parser.expect_hex(mut p: Parser) -> Token fails { Problem } {
+    let t = p.at()
+    if t.kind != TokenKind.HexColor {
+        fail err(t.span, "E_PARSE", "expected hex colour like #FFFFFF, got '${t.text}'")
+    }
+    p.pos += 1
+    move t
+}
+
+pub fn Parser.parse_dotted_path(mut p: Parser) -> (str, str, SourceSpan) fails { Problem } {
+    let first = p.expect_ident()?
+    let root = first.text.clone()
+    let out = first.text.clone()
+    while p.eat(".") {
+        let seg = p.expect_ident()?
+        out.push(".${seg.text}")
+    }
+    (move out, move root, first.span)
+}
+
+pub fn Parser.parse_type_name(mut p: Parser) -> str fails { Problem } {
+    let base = if p.eat("[") {
+        let inner = p.parse_type_name()?
+        p.expect("]")?
+        "[$inner]"
+    } else {
+        p.parse_dotted_path()?.0
+    }
+    if p.eat("?") { "$base?" } else { move base }
+}
+
+pub fn Parser.parse_params(mut p: Parser) -> Vec<ParamDecl> fails { Problem } {
+    let params = Vec.new<ParamDecl>()
+    if !p.eat("(") { return move params }
+    if p.eat(")") { return move params }
+    while !p.eat(")") {
+        let pname = p.expect_ident()?
+        p.expect(":")?
+        if p.eat("effect") {
+            let arg_ty = ""
+            if p.eat("(") {
+                if !p.eat(")") {
+                    arg_ty = p.parse_type_name()?
+                    p.expect(")")?
+                }
+            }
+            let ty_str = if arg_ty.is_empty() { "() -> Void" } else { "($arg_ty) -> Void" }
+            params.push(ParamDecl { name: move pname, ty: move ty_str, is_effect: true, effect_arg_ty: move arg_ty, is_binding: false })
+        } else if p.eat("binding") {
+            p.expect("(")?
+            let inner = p.parse_type_name()?
+            p.expect(")")?
+            params.push(ParamDecl { name: move pname, ty: move inner, is_effect: false, effect_arg_ty: "", is_binding: true })
+        } else {
+            let ty_str = p.parse_type_name()?
+            params.push(ParamDecl { name: move pname, ty: move ty_str, is_effect: false, effect_arg_ty: "", is_binding: false })
+        }
+        if !p.eat(",") {
+            p.expect(")")?
+            break
+        }
+    }
+    move params
+}
+
+pub fn Parser.parse_view_node(mut p: Parser, depth: u64) -> ViewNode fails { Problem } {
+    if depth > 48 {
+        fail err(p.at().span, "E_DEPTH", "view nesting exceeds 48 levels")
+    }
+    let head = p.expect_ident()?
+    let dummy = Token { kind: TokenKind.Ident, text: "", span: head.span.clone() }
+    let node = ViewNode {
+        kind: "view", name: head.clone(), slot_name: "", let_name: "", let_expr: "", loop_item: "", loop_source: "",
+        peer_collection: "", peer_axis: "fillRow", peer_role: dummy.clone(), peer_action: dummy.clone(),
+        args: Vec.new<ViewArg>(), children: Vec.new<ViewNode>(), else_children: Vec.new<ViewNode>(),
+        extra_closures: Vec.new<NamedClosure>(), mods: Vec.new<ModifierCall>(), has_block: false,
+    }
+
+    if head.text == "slot" {
+        let sname = p.expect_ident()?
+        node.kind = "slot"
+        node.slot_name = sname.text
+        node.has_block = true
+        p.expect("{")?
+        while !p.eat("}") { node.children.push(p.parse_view_node(depth + 1)?) }
+    } else if head.text == "when" || head.text == "unless" {
+        node.kind = head.text.clone()
+        node.has_block = true
+        if head.text == "when" && p.at().text == "(" && p.peek(1).text == "let" {
+            p.expect("(")?
+            p.expect("let")?
+            node.let_name = p.expect_ident()?.text
+            p.expect("=")?
+            let rhs = p.parse_view_arg()?
+            node.let_expr = rhs.expr
+            p.expect(")")?
+        } else {
+            node.args = p.parse_arg_list()?
+        }
+        p.expect("{")?
+        while !p.eat("}") { node.children.push(p.parse_view_node(depth + 1)?) }
+        if p.eat("else") {
+            p.expect("{")?
+            while !p.eat("}") { node.else_children.push(p.parse_view_node(depth + 1)?) }
+        }
+    } else if head.text == "ForEach" {
+        node.kind = "foreach"
+        node.has_block = true
+        p.expect("(")?
+        let bind_src = p.eat("$")
+        let src = p.parse_dotted_path()?
+        node.loop_source = if bind_src { "$$${src.0}" } else { src.0 }
+        p.expect(")")?
+        p.expect("{")?
+        let bind_item = p.eat("$")
+        let item = p.expect_ident()?
+        node.loop_item = if bind_item { "$$${item.text}" } else { item.text }
+        p.expect("in")?
+        while !p.eat("}") { node.children.push(p.parse_view_node(depth + 1)?) }
+    } else if head.text == "peerChoices" {
+        node.kind = "peerChoices"
+        p.expect("(")?
+        let coll = p.parse_dotted_path()?
+        node.peer_collection = coll.0
+        p.expect(",")?
+        if p.eat("axis") || p.eat("layout") {
+            p.expect(":")?
+            let ax = p.expect_ident()?
+            if ax.text != "horizontal" && ax.text != "vertical" && ax.text != "fillRow" {
+                fail err(ax.span, "E_PARSE", "peerChoices layout must be 'fillRow', 'horizontal', or 'vertical'")
+            }
+            node.peer_axis = ax.text
+            p.expect(",")?
+        }
+        p.expect("role")?
+        p.expect(":")?
+        node.peer_role = p.expect_ident()?
+        p.expect(",")?
+        p.expect("action")?
+        p.expect(":")?
+        node.peer_action = p.expect_ident()?
+        let _ = p.eat(",")
+        p.expect(")")?
+    } else {
+        if head.text == "Color" && p.at().text == "." && p.peek(2).text != "(" {
+            p.pos += 1
+            let member = p.expect_ident()?
+            node.name.text = "Color.${member.text}"
+        }
+        node.args = p.parse_arg_list()?
+        if p.eat("{") {
+            node.has_block = true
+            while !p.eat("}") { node.children.push(p.parse_view_node(depth + 1)?) }
+            while p.at().kind == TokenKind.Ident && p.peek(1).text == ":" && p.peek(2).text == "{" {
+                let cl_lbl = p.expect_ident()?.text
+                p.expect(":")?
+                p.expect("{")?
+                let cl_kids = Vec.new<ViewNode>()
+                while !p.eat("}") { cl_kids.push(p.parse_view_node(depth + 1)?) }
+                node.extra_closures.push(NamedClosure { label: move cl_lbl, children: move cl_kids })
+            }
+        }
+    }
+
+    let ended_with_block = node.has_block
+    while p.eat(".") {
+        let mname = p.expect_ident()?
+        let margs = p.parse_arg_list()?
+        let mchildren = Vec.new<ViewNode>()
+        let mhas_block = false
+        if p.eat("{") {
+            mhas_block = true
+            while !p.eat("}") { mchildren.push(p.parse_view_node(depth + 1)?) }
+        }
+        ended_with_block = mhas_block
+        node.mods.push(ModifierCall { name: move mname, args: move margs, children: move mchildren, has_block: mhas_block })
+    }
+    if ended_with_block {
+        p.reject_block_semi()?
+    } else {
+        p.expect_semi()?
+    }
+    move node
+}

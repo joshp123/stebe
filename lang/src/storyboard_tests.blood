@@ -1,0 +1,168 @@
+namespace stebe
+
+priv fn storyboard_test_modules() -> Vec<StebeModule> fails { Problem } {
+    let copy_mod = r#"module StoryCopy;
+export copy Copy {
+    title = "Items";
+    add = "Add";
+    edit = "Edit";
+    delete = "Delete";
+    deleteTitle = "Delete Item?";
+    deleteMsg = "Cannot undo.";
+    confirm = "Confirm";
+    cancel = "Cancel";
+}
+export service Clock {
+    nowIso() -> String;
+}
+"#
+    let sheet_mod = r#"module ItemEditorSheet;
+import DesignSystem;
+import StoryCopy;
+export sheet ItemEditorSheet(item: String, onSave: effect(String)) requires {
+    slot editorField;
+} {
+    VStack {
+        slot editorField { Text(item).role(cardTitle); }
+        Button(Copy.confirm, action: onSave(item), dismiss).role(primaryCta);
+    }
+}
+"#
+    let flow_mod = r#"module ItemsFlow;
+import DesignSystem;
+import StoryCopy;
+import ItemEditorSheet;
+export flow ItemsMainFlow(store: ItemsStore) navigation: stack {
+    state list;
+    state loading;
+    route detail(itemId: String) sample: store.sampleItemId;
+    route history(itemId: String) sample: store.sampleItemId;
+    route unseeded(itemId: String);
+
+    alert deleteConfirm(itemId: String) sample: store.sampleItemId {
+        title: Copy.deleteTitle;
+        message: Copy.deleteMsg;
+        button Copy.delete(destructive) -> emit store.removeItem(id: itemId), pop;
+        button Copy.cancel(cancel) -> dismiss;
+    }
+    dialog confirmClear {
+        title: Copy.deleteTitle;
+        message: Copy.deleteMsg;
+        button Copy.delete(destructive) -> dismiss;
+        button Copy.cancel(cancel) -> dismiss;
+    }
+
+    action openDetail(itemId: String) from list { push detail(itemId); }
+    action openHistory(itemId: String) from detail { push history(itemId); }
+    action openUnseeded(itemId: String) from list { push unseeded(itemId); }
+    action openAdd from list { present ItemEditorSheet(item: store.newDraft, onSave: store.saveItem); }
+    action openEdit(item: String) from list, detail sample: store.sampleItem {
+        present ItemEditorSheet(item: item, onSave: store.saveItem);
+    }
+    action requestDelete(itemId: String) from detail { present alert deleteConfirm(itemId); }
+    action requestClear from list { present dialog confirmClear; }
+    action startLoading from list { become loading; }
+    action finishLoading from loading { become list; }
+
+    view list {
+        VStack {
+            NavigationLink(to: openDetail(store.sampleItemId)) { Text(Copy.title).role(pageTitle); }
+            NavigationLink(to: openUnseeded(store.sampleItemId)) { Text(Copy.title).role(cardTitle); }
+            Button(Copy.add, action: openAdd).role(primaryCta);
+            Button(Copy.edit, action: openEdit(store.sampleItem)).role(primaryCta);
+            Button(Copy.delete, action: requestClear).role(primaryCta);
+            Button(Copy.confirm, action: startLoading).role(primaryCta);
+        }
+    }
+    view loading {
+        Button(Copy.cancel, action: finishLoading).role(primaryCta);
+    }
+    view detail {
+        VStack {
+            NavigationLink(to: openHistory(itemId)) { Text(itemId).role(pageTitle); }
+            Button(Copy.edit, action: openEdit(store.sampleItem)).role(primaryCta);
+            Button(Copy.delete, action: requestDelete(itemId)).role(primaryCta);
+        }
+    }
+    view history { Text(itemId).role(pageTitle); }
+    view unseeded { Text(itemId).role(pageTitle); }
+}
+"#
+    let app_mod = r#"module ItemsApp;
+import StoryCopy;
+import ItemsFlow;
+app Items {
+    model ItemsStore needs { Clock };
+    appearance dark;
+    root -> ItemsMainFlow(store: model);
+    provide live { Clock.Live; }
+    provide preview { Clock.Fixed("2026-12-25T09:41:00Z"); }
+    provide empty { Clock.Fixed("2026-01-01T00:00:00Z"); }
+}
+"#
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("StoryCopy.stebe", copy_mod)?)
+    mods.push(parse_module("ItemEditorSheet.stebe", sheet_mod)?)
+    mods.push(parse_module("ItemsFlow.stebe", flow_mod)?)
+    mods.push(parse_module("ItemsApp.stebe", app_mod)?)
+    move mods
+}
+
+test "storyboard: sample clauses parse, flow emits export-only initializers, and StebeStoryboardHost covers states/routes/sheets/alerts" {
+    let mods = storyboard_test_modules()?
+    let proj = compile_modules(move mods)?
+
+    // 1. Flow emission keeps shipped Swift clean under #else and guards ActiveSheet + modal inits + .onAppear under STEBE_EXPORT_HOST.
+    let flow_swift = emit_module_swift(proj.modules[3], proj.modules, "base")
+    assert flow_swift.contains("#if STEBE_EXPORT_HOST\n    public enum ActiveSheet: Identifiable")
+    assert flow_swift.contains("#else\n    private enum ActiveSheet: Identifiable")
+    assert flow_swift.contains("initialSheet: ActiveSheet? = nil")
+    assert flow_swift.contains("initialAlert_deleteConfirm: String? = nil")
+    assert flow_swift.contains("initialAlert_confirmClear: Bool = false")
+    assert flow_swift.contains(".onAppear {")
+    assert flow_swift.contains("stebeDidApplyInitialModal")
+
+    // 2. StebeStoryboardHost.swift emits direct-mount ScreenRenderJobs with exact IDs and route chains.
+    let app_mod = proj.modules[4]
+    let host = emit_storyboard_host(app_mod.apps[0], app_mod, proj.modules)
+    assert host.contains("StebeExporterLauncher.runHeadlessExport")
+    assert host.contains("STEBE_STORYBOARD_APPEARANCES")
+    assert host.contains("return [.dark]")
+    assert host.contains("nativeOnly: true")
+    assert host.contains("captureReferencePng: true")
+    assert host.contains("dynamicTypePreset: .default")
+    assert host.contains("screenSiteId: \"ItemsMainFlow.list\"")
+    assert host.contains("screenSiteId: \"ItemsMainFlow.loading\"")
+    assert host.contains("initialPhase: .loading")
+    assert host.contains("screenSiteId: \"ItemsMainFlow.detail\"")
+    assert host.contains("initialPath: [.detail(store.sampleItemId)]")
+    assert host.contains("screenSiteId: \"ItemsMainFlow.history\"")
+    assert host.contains("initialPath: [.detail(store.sampleItemId), .history(store.sampleItemId)]")
+    assert host.contains("// skipped ItemsMainFlow.unseeded (preview): parameterized without sample:")
+    assert host.contains("screenSiteId: \"ItemsMainFlow.sheet.openAdd\"")
+    assert host.contains("initialSheet: .openAdd")
+    assert host.contains("screenSiteId: \"ItemsMainFlow.sheet.openEdit\"")
+    assert host.contains("initialSheet: .openEdit(store.sampleItem)")
+    assert host.contains("screenSiteId: \"ItemsMainFlow.alert.deleteConfirm\"")
+    assert host.contains("initialPath: [.detail(store.sampleItemId)], initialAlert_deleteConfirm: store.sampleItemId")
+    assert host.contains("screenSiteId: \"ItemsMainFlow.alert.confirmClear\"")
+    assert host.contains("initialAlert_confirmClear: true")
+    assert host.contains("stateId: \"preview\"")
+    assert host.contains("stateId: \"empty\"")
+
+    // 3. Protobuf graph encodes storyboard screens, appearance, root flow, and structured flow decls.
+    let pb = encode_graph_protobuf(proj.modules, proj.index, proj.design, "base")
+    assert pb.len() > 200
+}
+
+test "storyboard: rejects sample expression on unparameterized state, alert, or action" {
+    let bad_state = r#"module BadSample;
+import DesignSystem;
+export flow SampleFlow {
+    state idle sample: store.foo;
+    view idle { Text(copy.ok).role(pageTitle); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadSample.stebe", bad_state)]).contains("E_SAMPLE_UNUSED")
+}

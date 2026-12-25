@@ -4,10 +4,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"github.com/joshp123/stebe/internal/stebelang"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -31,7 +34,27 @@ func runStebeCLI(args []string) int {
 	subcommand := args[0]
 	rest := args[1:]
 
+	if len(rest) > 0 && stebelang.IsProject(rest[0]) {
+		switch subcommand {
+		case "map", "impact", "check", "compare", "sig":
+			if (subcommand == "compare" || subcommand == "impact") && len(rest) != 2 {
+				printStebeUsage()
+				return 2
+			}
+			if err := stebelang.Run(subcommand, rest...); err != nil {
+				var exit *exec.ExitError
+				if errors.As(err, &exit) {
+					return exit.ExitCode()
+				}
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			return 0
+		}
+	}
 	switch subcommand {
+	case "fmt":
+		return runFmtCommand(rest)
 	case "build":
 		return runBuildCommand(rest)
 	case "xcode-phase":
@@ -42,6 +65,14 @@ func runStebeCLI(args []string) int {
 		return runImpactCommand(rest)
 	case "serve":
 		return runServeCommand(rest)
+	case "sig":
+		if len(rest) == 0 {
+			fmt.Fprintln(os.Stderr, "stebe sig: missing <stebeSourceDir>")
+		} else {
+			fmt.Fprintf(os.Stderr, "stebe sig: %q is not a .stebe project\n", rest[0])
+		}
+		printStebeUsage()
+		return 2
 	case "-h", "--help", "help":
 		printStebeUsage()
 		return 0
@@ -54,11 +85,43 @@ func runStebeCLI(args []string) int {
 
 func printStebeUsage() {
 	fmt.Fprintln(os.Stderr, `Usage:
+  stebe fmt <stebeSourceDir> [--check]
+  stebe build <stebeSourceDir> [--out <outDir>]
+  stebe check <stebeSourceDir>
+  stebe sig <stebeSourceDir>
+  stebe compare <originalDir> <candidateDir>
   stebe build <appDirOrXcodeproj> [--out <outDir>] [--skip-render] [--exporter <script>]
   stebe xcode-phase [<appDirOrXcodeproj>] [--out <outDir>]
   stebe map <appDirOrXcodeproj> [--out <outDir>]
   stebe impact <appDirOrXcodeproj> <symbol> [--out <outDir>]
   stebe serve <appDirOrXcodeproj> [--out <outDir>] [--listen 0.0.0.0:7890] [--canvas-dir <dir>] [--skip-render]`)
+}
+
+func runFmtCommand(args []string) int {
+	pos, flagArgs := splitPositionalAndFlagArgs(args, map[string]bool{})
+	fs := flag.NewFlagSet("fmt", flag.ContinueOnError)
+	checkOnly := fs.Bool("check", false, "Exit 1 listing unformatted files without writing")
+	if err := fs.Parse(flagArgs); err != nil {
+		return 2
+	}
+	if len(pos) != 1 {
+		fmt.Fprintln(os.Stderr, "stebe fmt: usage: stebe fmt <stebeSourceDir> [--check]")
+		return 2
+	}
+	target := pos[0]
+	if filepath.Ext(target) != ".stebe" && !stebelang.IsProject(target) {
+		fmt.Fprintf(os.Stderr, "stebe fmt: %q is not a .stebe project or file\n", target)
+		return 2
+	}
+	if err := stebelang.Format(target, *checkOnly); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }
 
 func splitPositionalAndFlagArgs(args []string, valueFlags map[string]bool) (positionals []string, flagArgs []string) {
@@ -113,9 +176,13 @@ func runBuildCommand(args []string) int {
 		len(res.Graph.NamedFlows), res.Graph.ExecutedViewBranchCount, res.Graph.TotalViewBranchCount,
 		len(res.Graph.ReusableComponents), len(res.Graph.UnverifiedSites))
 	if res.RenderSkipped {
-		fmt.Printf("  Renders:       SKIPPED (--skip-render; static AST graph only)\n")
+		fmt.Printf("  Renders:       SKIPPED (--skip-render; static graph only)\n")
 	} else {
-		fmt.Printf("  Renders:       %d HTML/Protobuf screen variants exported\n", len(res.Graph.RenderedFragments))
+		renderKind := "HTML/Protobuf"
+		if res.Graph.RenderBackend == "stebe_lang_native_catalyst" {
+			renderKind = "native PNG/Protobuf"
+		}
+		fmt.Printf("  Renders:       %d %s screen variants exported\n", len(res.Graph.RenderedFragments), renderKind)
 		if res.VisualParity != nil {
 			fmt.Printf("  Visual Parity: %d Chrome PNG proofs (avg content diff %.2f%%, max %.2f%%)\n",
 				res.VisualParity.ScreenCount, res.VisualParity.AverageContentDiffPct, res.VisualParity.MaxContentDiffPct)
@@ -123,6 +190,9 @@ func runBuildCommand(args []string) int {
 		if res.ContactSheetPath != "" {
 			fmt.Printf("  Contact Sheet: %s\n", res.ContactSheetPath)
 		}
+	}
+	if res.SignatureIndexPath != "" {
+		fmt.Printf("  Signatures:    %s\n", res.SignatureIndexPath)
 	}
 	return 0
 }

@@ -14,7 +14,7 @@ import (
 	"sync"
 )
 
-//go:embed canvas swift
+//go:embed canvas swift lang/src/*.blood lang/package.blood lang/optical_redline.swift
 var EmbeddedAssets embed.FS
 
 var (
@@ -46,7 +46,10 @@ func EnsureEmbeddedRuntimeScript(relTarget string) string {
 
 func materializeEmbeddedSwiftRuntime() (string, error) {
 	h := sha256.New()
-	err := fs.WalkDir(EmbeddedAssets, "swift", func(path string, d fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(EmbeddedAssets, ".", func(path string, d fs.DirEntry, walkErr error) error {
+		if path == "canvas" {
+			return fs.SkipDir
+		}
 		if walkErr != nil {
 			return walkErr
 		}
@@ -84,7 +87,10 @@ func materializeEmbeddedSwiftRuntime() (string, error) {
 		return "", fmt.Errorf("create runtime cache dir: %w", err)
 	}
 
-	err = fs.WalkDir(EmbeddedAssets, "swift", func(path string, d fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(EmbeddedAssets, ".", func(path string, d fs.DirEntry, walkErr error) error {
+		if path == "canvas" {
+			return fs.SkipDir
+		}
 		if walkErr != nil {
 			return walkErr
 		}

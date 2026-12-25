@@ -1,0 +1,285 @@
+namespace stebe
+
+test "shift-left 12: handles UTF-8 Chinese/emoji copy and rejects silent-drop/order bugs found in audit" {
+    // 1. Non-ASCII UTF-8 copy (Chinese + accents + emoji) lexes and compiles cleanly.
+    let utf8_mod = "module Utf8Mod;\nimport DesignSystem;\nexport copy HanziCopy { greeting = \"你好 Café 🥕\"; }\nexport component HanziCard(title: String) { Text(HanziCopy.greeting).role(pageTitle); }\n"
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("Utf8Mod.stebe", utf8_mod)?)
+    let _ = compile_modules(move mods)?
+
+    // 2. Undeclared slot inside component is rejected instead of becoming a comment.
+    let bad_slot = "module BadSlot;\nimport DesignSystem;\nexport component SlotCard(title: String) { slot ghost { Text(title).role(pageTitle); } }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadSlot.stebe", bad_slot)]).contains("E_UNKNOWN_SLOT")
+
+    // 3. `.font(...)` BEFORE `.role(...)` is rejected (order-independent).
+    let font_before = "module FontOrder;\nimport DesignSystem;\nexport component OrderCard(title: String) { Text(title).font(raw(.caption)).role(pageTitle); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("FontOrder.stebe", font_before)]).contains("E_HIERARCHY_OVERRIDE")
+
+    // 4. Duplicate `.role(...)` on one view is rejected.
+    let dup_role = "module DupRole;\nimport DesignSystem;\nexport component DupCard(title: String) { Text(title).role(pageTitle).role(secondary); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("DupRole.stebe", dup_role)]).contains("E_DUP_ROLE")
+
+    // 5. Misspelled token and copy key fail in `check` before Swift runs.
+    let bad_tok = "module BadTok;\nimport DesignSystem;\nexport component TokCard(title: String) { Text(title).role(pageTitle).background(color.nope); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadTok.stebe", bad_tok)]).contains("E_UNKNOWN_TOKEN")
+
+    let bad_copy = "module BadCopy;\nimport DesignSystem;\nexport copy MealCopy { ok = \"OK\"; }\nexport component CopyCard(title: String) { Text(MealCopy.missing).role(pageTitle); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadCopy.stebe", bad_copy)]).contains("E_UNKNOWN_COPY_KEY")
+
+    // 6. Nested magic number inside EdgeInsets(top: 13) is rejected.
+    let bad_insets = "module BadInset;\nimport DesignSystem;\nexport component InsetCard(title: String) { Text(title).role(pageTitle).padding(EdgeInsets(top: 13, leading: 0, bottom: 0, trailing: 0)); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadInset.stebe", bad_insets)]).contains("E_RAW_SPACING")
+
+    // 7. Modifiers on peerChoices and Button(role: .destructive) are preserved in emitted Swift.
+    let preserve_mod = "module PreserveMod;\nimport DesignSystem;\nexport copy ActCopy { del = \"Delete\"; }\nexport component ActCard(opts: [Opt], onPick: effect(Opt), onDel: effect()) { VStack(spacing: space.standard) { peerChoices(opts, layout: fillRow, role: peerChoice, action: onPick).padding(space.tight); Button(ActCopy.del, role: .destructive, action: onDel).role(primaryCta); } }\n"
+    let pmods = Vec.new<StebeModule>()
+    pmods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    pmods.push(parse_module("PreserveMod.stebe", preserve_mod)?)
+    let pproj = compile_modules(move pmods)?
+    let emitted = emit_module_swift(pproj.modules[1], pproj.modules, "base")
+    assert emitted.contains(".padding(StebeSpace.tight)")
+    assert emitted.contains("role: .destructive")
+}
+
+test "shift-left 13: v0.3 primitives (parameterized states, native alerts, local bindings, call-arg checks, multi-error, root app, Swift keyword escaping)" {
+    // 1. Multi-error reporting returns BOTH errors in one run!
+    let mod_a = "module ModA;\nimport DesignSystem;\nexport component GoodBox(title: String) { Text(title).role(pageTitle); }\n"
+    let mod_b = "module ModB;\nimport DesignSystem;\nimport ModA;\nexport flow BadFlow {\n    state s1;\n    state orphan;\n    view s1 { GoodBox(wrongArg: copy.x); }\n    view orphan { Text(copy.y).role(pageTitle); }\n}\n"
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("ModA.stebe", mod_a)?)
+    mods.push(parse_module("ModB.stebe", mod_b)?)
+    let count = try { let _ = compile_modules_all(move mods)?; 0u64 } catch { ProblemList { items } => items.len() }
+    assert count >= 2
+
+    // 2. Illegal action passed as child component prop is now caught!
+    let bypass = "module Bypass;\nimport DesignSystem;\nexport component ChildBtn(onGo: effect()) { Button(copy.go, action: onGo).role(primaryCta); }\nexport flow TestFlow {\n    state s1;\n    state s2;\n    action go from s1 { become s2; }\n    view s1 { ChildBtn(onGo: go); }\n    view s2 { ChildBtn(onGo: go); }\n}\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("Bypass.stebe", bypass)]).contains("E_ILLEGAL_ACTION")
+
+    // 3. Parameterized state + native alert + local $binding + root app + Swift keyword `repeat` compile and emit cleanly!
+    let rich = r#"
+module RichApp;
+import DesignSystem;
+export copy RichCopy { ttl = "Delete?"; msg = "Sure?"; yes = "Yes"; no = "Cancel"; placeholder = "Name"; }
+export flow NotesFlow(items: [NoteItem], onDelete: effect()) navigation: stack {
+    local query: String = "";
+    state list;
+    state detail(note: NoteItem);
+    alert confirmDel {
+        title: RichCopy.ttl;
+        message: RichCopy.msg;
+        button RichCopy.yes(destructive) -> emit onDelete, become list;
+        button RichCopy.no(cancel) -> dismiss;
+    }
+    action openNote(note: NoteItem) from list { become detail(note); }
+    action askDelete from detail { present alert confirmDel; }
+    action back from detail { become list; }
+    view list {
+        VStack(spacing: space.standard) {
+            TextField(RichCopy.placeholder, text: $query);
+            ForEach(items) { item in Button(item.title, action: openNote(item)).role(primaryCta); }
+        }
+    }
+    view detail {
+        VStack(spacing: space.standard) {
+            Text(note.title).role(pageTitle);
+            Button(RichCopy.yes, action: askDelete).role(primaryCta);
+            Button(RichCopy.no, action: back).role(peerChoice);
+        }
+    }
+}
+app NotesRoot {
+    model NotesModel;
+    appearance dark;
+    root -> NotesFlow(items: model.items, onDelete: model.deleteNote);
+}
+"#
+    let rmods = Vec.new<StebeModule>()
+    rmods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    rmods.push(parse_module("RichApp.stebe", rich)?)
+    let rproj = compile_modules(move rmods)?
+    let rswift = emit_module_swift(rproj.modules[1], rproj.modules, "base")
+    assert rswift.contains("case detail(NoteItem)")
+    assert rswift.contains("NavigationStack")
+    assert rswift.contains(".alert(RichCopy.ttl, isPresented: $$alert_confirmDel)")
+    assert rswift.contains("self._query = State(initialValue: \"\")")
+    assert !rswift.contains("@Environment(\\.dismiss) private var dismiss")
+    assert rswift.contains(".preferredColorScheme(.dark)")
+    assert !rswift.contains("TabView")
+    assert swift_ident("repeat") == "`repeat`"
+
+    // Seeded local @State from sheet param + alert rejecting parameterized target state.
+    let seeded = r#"
+module SeededMod;
+import DesignSystem;
+export sheet EditNoteSheet(initialTitle: String) {
+    local title: String = initialTitle;
+    TextField(initialTitle, text: $title);
+}
+"#
+    let smods = Vec.new<StebeModule>()
+    smods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    smods.push(parse_module("SeededMod.stebe", seeded)?)
+    let sproj = compile_modules(move smods)?
+    let sswift = emit_module_swift(sproj.modules[1], sproj.modules, "base")
+    assert sswift.contains("@State private var title: String\n")
+    assert sswift.contains("self._title = State(initialValue: initialTitle)")
+
+    let bad_alert = r#"
+module BadAlert;
+import DesignSystem;
+export copy AlertCopy { ttl = "T"; msg = "M"; go = "Go"; }
+export flow AlertPayloadFlow {
+    state a;
+    state b(item: AlertItem);
+    alert ask {
+        title: AlertCopy.ttl;
+        message: AlertCopy.msg;
+        button AlertCopy.go -> become b;
+    }
+    action open from a { present alert ask; }
+    view a { Button(AlertCopy.go, action: open).role(primaryCta); }
+    view b { Text(item.id).role(pageTitle); }
+}
+"#
+    let amods = Vec.new<StebeModule>()
+    amods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    amods.push(parse_module("BadAlert.stebe", bad_alert)?)
+    let hit = try {
+        let _ = compile_modules_all(move amods)?
+        false
+    } catch {
+        ProblemList { items } => for e in items { if e.code == "E_STATE_PAYLOAD" { break true } } else { false }
+    }
+    assert hit
+
+    // Native iOS 27 Liquid Glass toolbar Button: rejects .role(...) and omits .buttonStyle(.plain).
+    let tb_bad = r#"
+module BadToolbar;
+import DesignSystem;
+export copy TbCopy { cancel = "Cancel"; }
+export sheet TbBadSheet {
+    Text(TbCopy.cancel).role(pageTitle)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(TbCopy.cancel, action: dismiss).role(primaryCta);
+            }
+        }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadToolbar.stebe", tb_bad)]).contains("E_TOOLBAR_ROLE")
+
+    let tb_good = r#"
+module GoodToolbar;
+import DesignSystem;
+export copy TbCopy { cancel = "Cancel"; }
+export sheet TbGoodSheet {
+    Text(TbCopy.cancel).role(pageTitle)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(TbCopy.cancel, action: dismiss);
+            }
+        }
+}
+"#
+    let tmods = Vec.new<StebeModule>()
+    tmods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    tmods.push(parse_module("GoodToolbar.stebe", tb_good)?)
+    let tproj = compile_modules(move tmods)?
+    let tswift = emit_module_swift(tproj.modules[1], tproj.modules, "base")
+    assert tswift.contains("Button(TbCopy.cancel, action: { dismiss() })")
+    assert !tswift.contains(".buttonStyle(.plain)")
+}
+
+test "shift-left 14: v0.4 idiomatic SwiftUI (NavigationStack routes, semantic tokens, LocalizedStringResource, bindings, Apple HIG guardrails)" {
+    let v4 = r#"
+module V4Native;
+export tokens {
+    color ink system.primary;
+    color accent system.tint;
+    color ground system.groupedBackground;
+    type navHead .largeTitle bold rounded rank 3;
+    type bodyRow .body rank 2;
+    type metaCap .caption rank 1;
+    space standard 16;
+    radius card 14;
+    hitTarget tap 44;
+    icon clock "clock";
+}
+export role titleRole { type: navHead; }
+export role glassAction { type: bodyRow; buttonStyle: glassProminent; }
+export copy V4Copy {
+    listTitle = "Tasks";
+    clearTitle = "Clear?";
+    clearMsg = "Remove completed items.";
+    clearBtn = "Clear All";
+    cancelBtn = "Cancel";
+    saveBtn = "Save";
+}
+export sheet TaskEditorSheet(title: binding(String), onSave: effect(String)) {
+    NavigationStack {
+        Form {
+            TextField(V4Copy.listTitle, text: $title);
+        }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button(V4Copy.cancelBtn, action: dismiss); }
+            ToolbarItem(placement: .confirmationAction) { Button(V4Copy.saveBtn, action: onSave(title), dismiss); }
+        }
+    }
+}
+export flow TasksNavFlow(items: [TaskItem], onClear: effect()) navigation: stack {
+    state list;
+    route detail(item: TaskItem);
+    dialog confirmClear {
+        title: V4Copy.clearTitle;
+        message: V4Copy.clearMsg;
+        button V4Copy.clearBtn(destructive) -> emit onClear, pop;
+        button V4Copy.cancelBtn(cancel) -> dismiss;
+    }
+    action openDetail(item: TaskItem) from list { push detail(item); }
+    action askClear from detail { present dialog confirmClear; }
+    view list {
+        List {
+            ForEach(items) { it in
+                NavigationLink(to: openDetail(it)) { Text(it.title); }
+            }
+        }
+        .navigationTitle(V4Copy.listTitle);
+    }
+    view detail {
+        VStack(spacing: space.standard) {
+            Text(item.title).role(titleRole);
+            Text(item.elapsed, format: .units(allowed: [.minutes, .seconds]));
+            Button(V4Copy.clearBtn, action: askClear).role(glassAction);
+        }
+    }
+}
+"#
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("V4Native.stebe", v4)?)
+    let proj = compile_modules(move mods)?
+    let sw = emit_module_swift(proj.modules[0], proj.modules, "base")
+    assert sw.contains("Color.accentColor")
+    assert sw.contains("Font.system(.largeTitle, design: .rounded, weight: .bold)")
+    assert sw.contains("LocalizedStringResource = \"Tasks\"")
+    assert sw.contains("@Binding public var title: String")
+    assert sw.contains("onSave(title); dismiss()")
+    assert sw.contains("public enum Route: Hashable, Sendable")
+    assert sw.contains("NavigationStack(path: $$path)")
+    assert sw.contains("NavigationLink(value: Route.detail(it))")
+    assert sw.contains(".confirmationDialog(V4Copy.clearTitle")
+    assert sw.contains("if !path.isEmpty { path.removeLast() }")
+    assert sw.contains(".buttonStyle(.glassProminent)")
+    assert !sw.contains("Group {")
+
+    // HIG guardrails reject soft-deprecated APIs, single-child Group, multi-view List row, and monospace prose.
+    let bad_dep = "module BadDep;\nimport DesignSystem;\nexport component DepCard(title: String) { Text(title).role(pageTitle).cornerRadius(radius.card); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadDep.stebe", bad_dep)]).contains("E_SOFT_DEPRECATED")
+
+    let bad_grp = "module BadGrp;\nimport DesignSystem;\nexport component GrpCard(title: String) { Group { Text(title).role(pageTitle); } }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadGrp.stebe", bad_grp)]).contains("E_SINGLE_CHILD_GROUP")
+
+    let bad_mono = "module BadMono;\nexport tokens {\n    color ink system.primary;\n    type prose 12 bold monospaced rank 1;\n}\n"
+    assert compile_error([("BadMono.stebe", bad_mono)]).contains("E_MONOSPACE_PROSE")
+}

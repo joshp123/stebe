@@ -1,0 +1,145 @@
+# Protobuf Text Format sample for reminders.v1.RemindersCatalog
+# Raw domain records only; all smart-list counts and groupings are computed live.
+
+lists {
+  id: "reminders"
+  name: "Reminders"
+  color: REMINDER_LIST_COLOR_BLUE
+  icon: REMINDER_LIST_ICON_LIST_BULLET
+}
+
+lists {
+  id: "groceries"
+  name: "Groceries"
+  color: REMINDER_LIST_COLOR_GREEN
+  icon: REMINDER_LIST_ICON_CART
+}
+
+lists {
+  id: "work"
+  name: "Work"
+  color: REMINDER_LIST_COLOR_ORANGE
+  icon: REMINDER_LIST_ICON_BRIEFCASE
+}
+
+lists {
+  id: "travel"
+  name: "Travel"
+  color: REMINDER_LIST_COLOR_PURPLE
+  icon: REMINDER_LIST_ICON_AIRPLANE
+}
+
+reminders {
+  id: "rem-1"
+  list_id: "reminders"
+  title: "Pick up prescription"
+  notes: "Boots pharmacy before 6 pm"
+  due_date_iso: "2026-12-24T17:00:00Z"
+  is_completed: false
+  is_flagged: true
+  priority: REMINDER_PRIORITY_HIGH
+  repeat_rule: REMINDER_REPEAT_RULE_NEVER
+  location_note: "High Street Pharmacy"
+}
+
+reminders {
+  id: "rem-2"
+  list_id: "work"
+  title: "Review Q1 roadmap deck"
+  notes: "Check capacity numbers with Priya"
+  due_date_iso: "2026-12-25T14:00:00Z"
+  is_completed: false
+  is_flagged: true
+  priority: REMINDER_PRIORITY_MEDIUM
+  repeat_rule: REMINDER_REPEAT_RULE_NEVER
+}
+
+reminders {
+  id: "rem-3"
+  list_id: "groceries"
+  title: "Sourdough, olive oil, and oat milk"
+  notes: "Corner bakery and green grocer"
+  due_date_iso: "2026-12-25T18:30:00Z"
+  is_completed: false
+  is_flagged: false
+  priority: REMINDER_PRIORITY_NONE
+  repeat_rule: REMINDER_REPEAT_RULE_WEEKLY
+}
+
+reminders {
+  id: "rem-4"
+  list_id: "work"
+  title: "Send monthly invoice"
+  due_date_iso: "2026-12-28T09:00:00Z"
+  is_completed: false
+  is_flagged: false
+  priority: REMINDER_PRIORITY_MEDIUM
+  repeat_rule: REMINDER_REPEAT_RULE_MONTHLY
+}
+
+reminders {
+  id: "rem-5"
+  list_id: "travel"
+  title: "Check passport expiry and lounge pass"
+  notes: "Save boarding passes offline"
+  due_date_iso: "2026-12-30T08:00:00Z"
+  is_completed: false
+  is_flagged: true
+  priority: REMINDER_PRIORITY_HIGH
+  repeat_rule: REMINDER_REPEAT_RULE_NEVER
+}
+
+reminders {
+  id: "rem-6"
+  list_id: "groceries"
+  title: "Whole bean espresso roast"
+  notes: "500g bag from roaster"
+  is_completed: false
+  is_flagged: false
+  priority: REMINDER_PRIORITY_LOW
+  repeat_rule: REMINDER_REPEAT_RULE_NEVER
+}
+
+reminders {
+  id: "rem-7"
+  list_id: "reminders"
+  title: "Call dentist to confirm January check-up"
+  due_date_iso: "2027-01-04T10:30:00Z"
+  is_completed: false
+  is_flagged: false
+  priority: REMINDER_PRIORITY_NONE
+  repeat_rule: REMINDER_REPEAT_RULE_NEVER
+}
+
+reminders {
+  id: "rem-8"
+  list_id: "travel"
+  title: "Pack USB-C travel adapter"
+  is_completed: false
+  is_flagged: false
+  priority: REMINDER_PRIORITY_NONE
+  repeat_rule: REMINDER_REPEAT_RULE_NEVER
+}
+
+reminders {
+  id: "rem-9"
+  list_id: "reminders"
+  title: "Pay council tax"
+  due_date_iso: "2026-12-20T09:00:00Z"
+  is_completed: true
+  completed_at_iso: "2026-12-20T08:45:00Z"
+  is_flagged: false
+  priority: REMINDER_PRIORITY_NONE
+  repeat_rule: REMINDER_REPEAT_RULE_MONTHLY
+}
+
+reminders {
+  id: "rem-10"
+  list_id: "groceries"
+  title: "Order dishwashing tablets"
+  is_completed: true
+  completed_at_iso: "2026-12-23T19:15:00Z"
+  is_flagged: false
+  priority: REMINDER_PRIORITY_NONE
+  repeat_rule: REMINDER_REPEAT_RULE_NEVER
+}

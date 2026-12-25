@@ -1,0 +1,105 @@
+namespace stebe
+
+// Compiler-generated SwiftUI primitive helpers emitted on demand per module:
+// - `SegmentedRing` (`nonisolated struct StebeSegmentedRingArc: Shape` + `StebeSegmentedRing`)
+// - `Slider` numeric binding bridge (`stebeSliderBinding` for `Double`, `BinaryInteger`, `BinaryFloatingPoint`)
+
+priv fn node_uses_view_named(node: ViewNode, target: str) -> bool {
+    if node.kind == "view" && node.name.text == target { return true }
+    for md in node.mods {
+        for mc in md.children { if node_uses_view_named(mc, target) { return true } }
+    }
+    for ch in node.children { if node_uses_view_named(ch, target) { return true } }
+    for ec in node.else_children { if node_uses_view_named(ec, target) { return true } }
+    for cl in node.extra_closures {
+        for ch in cl.children { if node_uses_view_named(ch, target) { return true } }
+    }
+    false
+}
+
+pub fn module_uses_view_named(m: StebeModule, target: str) -> bool {
+    for c in m.components { if node_uses_view_named(c.body, target) { return true } }
+    for f in m.flows {
+        for vw in f.views { if node_uses_view_named(vw.body, target) { return true } }
+    }
+    for v in m.variants {
+        if v.is_flow_variant {
+            for fv in v.flow_views { if node_uses_view_named(fv.body, target) { return true } }
+        } else {
+            if node_uses_view_named(v.body, target) { return true }
+        }
+    }
+    false
+}
+
+pub fn emit_module_primitive_helpers(m: StebeModule, mut out: str) {
+    if module_uses_view_named(m, "Slider") {
+        out.push("private func stebeSliderBinding(_ binding: Binding<Double>) -> Binding<Double> { binding }\n")
+        out.push("private func stebeSliderBinding<T: BinaryInteger & Sendable>(_ binding: Binding<T>) -> Binding<Double> {\n")
+        out.push("    Binding<Double>(get: { Double(binding.wrappedValue) }, set: { binding.wrappedValue = T($$0.rounded()) })\n")
+        out.push("}\n")
+        out.push("private func stebeSliderBinding<T: BinaryFloatingPoint & Sendable>(_ binding: Binding<T>) -> Binding<Double> {\n")
+        out.push("    Binding<Double>(get: { Double(binding.wrappedValue) }, set: { binding.wrappedValue = T($$0) })\n")
+        out.push("}\n\n")
+    }
+    if module_uses_view_named(m, "SegmentedRing") {
+        out.push("private struct StebeSegmentedRingArc: Shape {\n")
+        out.push("    let totalSegments: Int\n")
+        out.push("    let segmentIndex: Int\n")
+        out.push("    let inset: CGFloat\n\n")
+        out.push("    nonisolated func path(in rect: CGRect) -> Path {\n")
+        out.push("        let count = max(totalSegments, 1)\n")
+        out.push("        let diameter = max(min(rect.size.width, rect.size.height) - inset, 0.0)\n")
+        out.push("        let radius = diameter / 2.0\n")
+        out.push("        let center = CGPoint(x: rect.midX, y: rect.midY)\n")
+        out.push("        let degreesPerSegment = 360.0 / Double(count)\n")
+        out.push("        let startAngle = Angle(degrees: degreesPerSegment * Double(segmentIndex) + 1.0)\n")
+        out.push("        let endAngle = Angle(degrees: startAngle.degrees + degreesPerSegment - 1.0)\n")
+        out.push("        return Path { path in\n")
+        out.push("            path.addArc(center: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: false)\n")
+        out.push("        }\n")
+        out.push("    }\n")
+        out.push("}\n\n")
+        out.push("private struct StebeSegmentedRing: View {\n")
+        out.push("    let completed: Int\n")
+        out.push("    let total: Int\n")
+        out.push("    let lineWidth: CGFloat\n")
+        out.push("    let trackWidth: CGFloat\n")
+        out.push("    let trackColor: Color\n")
+        out.push("    let progressColor: Color\n\n")
+        out.push("    var body: some View {\n")
+        out.push("        Circle()\n")
+        out.push("            .strokeBorder(trackColor, lineWidth: trackWidth)\n")
+        out.push("            .overlay {\n")
+        out.push("                ForEach(0..<max(total, 1), id: \\.self) { index in\n")
+        out.push("                    if index < completed {\n")
+        out.push("                        StebeSegmentedRingArc(totalSegments: total, segmentIndex: index, inset: trackWidth)\n")
+        out.push("                            .rotation(Angle(degrees: -90))\n")
+        out.push("                            .stroke(progressColor, lineWidth: lineWidth)\n")
+        out.push("                    }\n")
+        out.push("                }\n")
+        out.push("            }\n")
+        out.push("    }\n")
+        out.push("}\n\n")
+    }
+}
+
+pub fn emit_segmented_ring_swift(node: ViewNode, pad: str, mut out: str) {
+    let completed = "0"
+    let total = "1"
+    let line_width = "12"
+    let track_width = ""
+    let track_color = "Color.primary"
+    let progress_color = "Color.accentColor"
+    for a in node.args {
+        let ev = map_token_expr(a.expr)
+        if a.label == "completed" { completed = move ev }
+        else if a.label == "total" { total = move ev }
+        else if a.label == "lineWidth" { line_width = move ev }
+        else if a.label == "trackWidth" { track_width = move ev }
+        else if a.label == "trackColor" { track_color = move ev }
+        else if a.label == "progressColor" { progress_color = move ev }
+    }
+    let resolved_track = if track_width.is_empty() { "CGFloat($line_width) * 2" } else { move track_width }
+    out.push("${pad}StebeSegmentedRing(completed: $completed, total: $total, lineWidth: $line_width, trackWidth: $resolved_track, trackColor: $track_color, progressColor: $progress_color)")
+}

@@ -1,0 +1,92 @@
+module RecordMeetingScreen;
+import DesignSystem;
+import CopyDeck;
+import SchemaAndWorld;
+import MeetingComponents;
+
+export component RecordMeetingView(
+    syncUp: SyncUp,
+    store: SyncUpsStore,
+    onEndMeeting: effect(String),
+    onNextSpeaker: effect(String),
+    onFinishLastSpeaker: effect(String),
+) requires {
+    slot progressHeader;
+    slot speakerRing;
+    slot speakerFooter;
+} {
+    ZStack {
+        RoundedRectangle(cornerRadius: radius.card, style: .continuous).fill(syncUp.theme.paletteFill);
+        VStack(spacing: space.standard) {
+            slot progressHeader {
+                VStack(spacing: space.gutter) {
+                    MeetingProgressBar(progress: store.recordingProgress(for: syncUp), theme: syncUp.theme);
+                    HStack(spacing: space.tight) {
+                        VStack(alignment: .leading, spacing: space.xs) {
+                            Text(SyncCopy.timeElapsed).role(timerLabel);
+                            Label {
+                                Text(
+                                    store.elapsedDuration(for: syncUp),
+                                    format: .units(allowed: [.minutes, .seconds]),
+                                );
+                            } icon: {
+                                Icon(icon.elapsed);
+                            }
+                            .role(timerValue);
+                        }
+                        Spacer();
+                        VStack(alignment: .trailing, spacing: space.xs) {
+                            Text(SyncCopy.timeRemaining).role(timerLabel);
+                            HStack(spacing: space.xs) {
+                                Text(
+                                    store.remainingDuration(for: syncUp),
+                                    format: .units(allowed: [.minutes, .seconds]),
+                                )
+                                    .role(timerValue);
+                                Icon(icon.remaining).role(timerValue);
+                            }
+                        }
+                    }
+                }
+                .padding(.top, space.standard)
+                .padding(.horizontal, space.standard);
+            }
+            Spacer();
+            slot speakerRing {
+                SpeakerRingView(
+                    speakerName: store.currentSpeaker(for: syncUp),
+                    completedSegments: store.completedSpeakers(for: syncUp),
+                    totalSegments: store.totalSpeakers(for: syncUp),
+                    theme: syncUp.theme,
+                );
+            }
+            Spacer();
+            slot speakerFooter {
+                HStack(spacing: space.tight) {
+                    when(store.isLastSpeaker(for: syncUp)) {
+                        Text(SyncCopy.noMoreSpeakers).role(cardMeta);
+                    } else {
+                        Text(store.speakerProgressText(for: syncUp)).role(cardMeta);
+                    }
+                    Spacer();
+                    when(store.isLastSpeaker(for: syncUp)) {
+                        Button(action: onFinishLastSpeaker(syncUp.id)) { Icon(icon.forward).role(cardIconButton); }
+                    } else {
+                        Button(action: onNextSpeaker(syncUp.id)) { Icon(icon.forward).role(cardIconButton); }
+                    }
+                }
+                .padding(.bottom, space.standard)
+                .padding(.horizontal, space.standard);
+            }
+        }
+        .foregroundStyle(syncUp.theme.paletteInk);
+    }
+    .padding(space.standard)
+    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarBackButtonHidden(true)
+    .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+            Button(SyncCopy.endMeeting, action: onEndMeeting(syncUp.id));
+        }
+    }
+}

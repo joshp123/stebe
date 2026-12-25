@@ -1,0 +1,307 @@
+namespace stebe
+
+pub struct ColorToken {
+    name: Token,
+    light_hex: Token,
+    dark_hex: Token,
+    system_name: str,
+}
+
+pub struct ColorPair {
+    fg: Token,
+    bg: Token,
+    span: SourceSpan,
+}
+
+pub struct TypeToken {
+    name: Token,
+    point_size: u64,
+    text_style: str, // "" | "largeTitle" | "title" | "title2" | "title3" | "headline" | "subheadline" | "body" | "callout" | "footnote" | "caption" | "caption2"
+    weight: Token,
+    design: str, // "" | "rounded" | "monospaced" | "condensed"
+    is_custom: bool,
+    rank: u64,
+}
+
+pub struct IconToken {
+    name: Token,
+    symbol: Token,
+}
+
+pub struct ScalarToken {
+    name: Token,
+    value: u64,
+}
+
+pub struct TokensDecl {
+    exported: bool,
+    span: SourceSpan,
+    colors: Vec<ColorToken>,
+    pairs: Vec<ColorPair>,
+    types: Vec<TypeToken>,
+    spaces: Vec<ScalarToken>,
+    radii: Vec<ScalarToken>,
+    hit_targets: Vec<ScalarToken>,
+    icons: Vec<IconToken>,
+}
+
+pub struct RoleDecl {
+    exported: bool,
+    name: Token,
+    type_token: Token,
+    color_token: Option<Token>,
+    fill_token: Option<Token>,
+    border_token: Option<Token>,
+    min_hit_token: Option<Token>,
+    radius_token: Option<Token>,
+    pad_h_token: Option<Token>,
+    pad_v_token: Option<Token>,
+    shape_kind: str,
+    button_style: str,
+    align_kind: str,
+    full_width: bool,
+    uppercase: bool,
+    tabular: bool,
+    strikethrough: bool,
+    line_limit: u64,
+}
+
+pub struct CopyEntry {
+    key: Token,
+    text: Token,
+}
+
+pub struct CopyDecl {
+    exported: bool,
+    name: Token,
+    entries: Vec<CopyEntry>,
+}
+
+pub struct ParamDecl {
+    name: Token,
+    ty: str,
+    is_effect: bool,
+    effect_arg_ty: str,
+    is_binding: bool,
+}
+
+pub struct LocalVarDecl {
+    name: Token,
+    ty: str,
+    init_expr: str,
+}
+
+pub struct ViewArg {
+    label: str,
+    expr: str,
+    root_ident: str,
+    span: SourceSpan,
+    is_string_lit: bool,
+    is_hex_lit: bool,
+    is_number_lit: bool,
+    is_raw: bool,
+    is_action: bool,
+    action_target: str,
+    action_arg: str,
+    action_dismiss: bool,
+}
+
+pub struct NamedClosure {
+    label: str,
+    children: Vec<ViewNode>,
+}
+
+pub struct ModifierCall {
+    name: Token,
+    args: Vec<ViewArg>,
+    children: Vec<ViewNode>,
+    has_block: bool,
+}
+
+pub struct ViewNode {
+    kind: str, // "view" | "slot" | "when" | "unless" | "foreach" | "peerChoices"
+    name: Token,
+    slot_name: str,
+    let_name: str,
+    let_expr: str,
+    loop_item: str,
+    loop_source: str,
+    peer_collection: str,
+    peer_axis: str,
+    peer_role: Token,
+    peer_action: Token,
+    args: Vec<ViewArg>,
+    children: Vec<ViewNode>,
+    else_children: Vec<ViewNode>,
+    extra_closures: Vec<NamedClosure>,
+    mods: Vec<ModifierCall>,
+    has_block: bool,
+}
+
+pub struct ComponentDecl {
+    exported: bool,
+    is_sheet: bool,
+    name: Token,
+    params: Vec<ParamDecl>,
+    locals: Vec<LocalVarDecl>,
+    required_slots: Vec<Token>,
+    body: ViewNode,
+}
+
+pub struct VariantDecl {
+    exported: bool,
+    name: Token,
+    target_name: Token,
+    is_flow_variant: bool,
+    demoted_slots: Vec<Token>,
+    body: ViewNode,
+    flow_views: Vec<StateViewDecl>,
+}
+
+pub struct StateDecl {
+    name: Token,
+    param_name: str,
+    param_ty: str,
+    is_route: bool,
+    sample_expr: str,
+}
+
+pub struct OutcomeArm {
+    case_name: Token,
+    param_name: str,
+    param_ty: str,
+    target_state: Token,
+    target_arg: str,
+    is_failure: bool,
+}
+
+pub struct ActionDecl {
+    name: Token,
+    is_event: bool,
+    param_name: str,
+    param_ty: str,
+    sample_expr: str,
+    from_states: Vec<Token>,
+    nav_op: str, // "" | "push" | "pop" | "popToRoot"
+    target_state: Token,
+    target_arg: str,
+    emit_effect: str,
+    present_sheet: Option<Token>,
+    present_args: Vec<ViewArg>,
+    present_alert: Option<Token>,
+    alert_arg: str,
+}
+
+pub struct AlertButtonDecl {
+    label_expr: str,
+    role_kind: str, // "" | "destructive" | "cancel"
+    nav_op: str, // "" | "pop" | "popToRoot"
+    target_state: str,
+    emit_effect: str,
+    emit_arg: str,
+    span: SourceSpan,
+}
+
+pub struct AlertDecl {
+    name: Token,
+    is_dialog: bool,
+    param_name: str,
+    param_ty: str,
+    sample_expr: str,
+    title_expr: str,
+    message_expr: str,
+    buttons: Vec<AlertButtonDecl>,
+}
+
+pub struct RequestDecl {
+    name: Token,
+    param_name: str,
+    param_ty: str,
+    from_states: Vec<Token>,
+    pending_state: Token,
+    fails_cases: Vec<Token>,
+    arms: Vec<OutcomeArm>,
+}
+
+pub struct StateViewDecl {
+    state_name: Token,
+    body: ViewNode,
+}
+
+pub struct FlowDecl {
+    exported: bool,
+    use_nav_stack: bool,
+    name: Token,
+    params: Vec<ParamDecl>,
+    locals: Vec<LocalVarDecl>,
+    states: Vec<StateDecl>,
+    actions: Vec<ActionDecl>,
+    alerts: Vec<AlertDecl>,
+    requests: Vec<RequestDecl>,
+    views: Vec<StateViewDecl>,
+}
+
+pub struct TabDecl {
+    name: Token,
+    title_expr: str,
+    icon_expr: str,
+    icon_span: SourceSpan,
+    flow_ref: Token,
+    flow_arg: str,
+    flow_args: Vec<ViewArg>,
+}
+
+pub struct SheetDecl {
+    name: Token,
+    param_name: str,
+    param_ty: str,
+    flow_ref: Token,
+}
+
+pub struct JourneyStep {
+    kind: Token, // tap | reply | tab | dismiss | capture
+    target: str,
+    value: str,
+}
+
+pub struct JourneyDecl {
+    name: Token,
+    start_tab: Token,
+    world_name: Token,
+    steps: Vec<JourneyStep>,
+}
+
+pub struct AppDecl {
+    name: Token,
+    model_type: Token,
+    model_needs: Vec<Token>,
+    appearance: str, // "" | "dark" | "light" | "system"
+    swift_imports: Vec<Token>,
+    root_flow: Option<Token>,
+    root_flow_arg: str,
+    root_flow_args: Vec<ViewArg>,
+    tabs: Vec<TabDecl>,
+    sheets: Vec<SheetDecl>,
+    provides: Vec<ProvideBlock>,
+    journeys: Vec<JourneyDecl>,
+}
+
+pub struct StebeModule {
+    name: Token,
+    file_path: str,
+    line_count: u64,
+    imports: Vec<Token>,
+    proto_imports: Vec<ProtoImportDecl>,
+    sample_imports: Vec<SampleImportDecl>,
+    proto_files: Vec<ProtoSchemaFile>,
+    sample_files: Vec<ParsedSampleFile>,
+    tokens_decls: Vec<TokensDecl>,
+    palettes: Vec<PaletteDecl>,
+    roles: Vec<RoleDecl>,
+    copies: Vec<CopyDecl>,
+    services: Vec<ServiceDecl>,
+    components: Vec<ComponentDecl>,
+    variants: Vec<VariantDecl>,
+    flows: Vec<FlowDecl>,
+    apps: Vec<AppDecl>,
+}

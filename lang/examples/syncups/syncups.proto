@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package syncups.v1;
+
+enum SyncUpTheme {
+  SYNC_UP_THEME_UNSPECIFIED = 0;
+  SYNC_UP_THEME_APP_INDIGO = 1;
+  SYNC_UP_THEME_APP_MAGENTA = 2;
+  SYNC_UP_THEME_APP_ORANGE = 3;
+  SYNC_UP_THEME_APP_PURPLE = 4;
+  SYNC_UP_THEME_APP_TEAL = 5;
+  SYNC_UP_THEME_APP_YELLOW = 6;
+  SYNC_UP_THEME_BUBBLEGUM = 7;
+  SYNC_UP_THEME_BUTTERCUP = 8;
+  SYNC_UP_THEME_LAVENDER = 9;
+  SYNC_UP_THEME_NAVY = 10;
+  SYNC_UP_THEME_OXBLOOD = 11;
+  SYNC_UP_THEME_PERIWINKLE = 12;
+  SYNC_UP_THEME_POPPY = 13;
+  SYNC_UP_THEME_SEAFOAM = 14;
+  SYNC_UP_THEME_SKY = 15;
+  SYNC_UP_THEME_TAN = 16;
+}
+
+message Attendee {
+  string id = 1;
+  string name = 2;
+}
+
+message Meeting {
+  string id = 1;
+  string date_iso = 2;
+  string transcript = 3;
+}
+
+message SyncUp {
+  string id = 1;
+  string title = 2;
+  int32 duration_minutes = 3;
+  SyncUpTheme theme = 4;
+  repeated Attendee attendees = 5;
+  repeated Meeting meetings = 6;
+}
+
+message SyncUpsCatalog {
+  repeated SyncUp sync_ups = 1;
+}
+
+message SyncUpMeetingRef {
+  string sync_up_id = 1;
+  string meeting_id = 2;
+}

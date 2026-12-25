@@ -1,0 +1,63 @@
+module SyncUpFormControls;
+import DesignSystem;
+import SchemaAndWorld;
+
+export component SyncUpLengthSlider(
+    minutes: binding(Int32),
+    duration: Duration,
+    label: LocalizedStringResource,
+) requires {
+    slot sliderControl;
+    slot durationValue;
+} {
+    HStack {
+        slot sliderControl {
+            Slider(value: $minutes, in: 5...30, step: 1) {
+                Text(label);
+            }
+        }
+        Spacer();
+        slot durationValue {
+            Text(duration, format: .units());
+        }
+    }
+}
+
+export component SyncUpThemePicker(theme: binding(SyncUpTheme), label: LocalizedStringResource) requires {
+    slot pickerControl;
+} {
+    slot pickerControl {
+        Picker(label, selection: $theme) {
+            ForEach(SyncUpTheme.selectableCases) { option in
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius.badge).fill(option.paletteFill);
+                    Label(option.paletteLabel, icon: icon.palette).padding(space.xs);
+                }
+                .foregroundStyle(option.paletteInk)
+                .fixedSize(horizontal: false, vertical: true)
+                .tag(option);
+            }
+        }
+    }
+}
+
+export component SyncUpAttendeesEditor(
+    syncUp: binding(SyncUp),
+    namePlaceholder: LocalizedStringResource,
+    addLabel: LocalizedStringResource,
+) requires {
+    slot attendeeRows;
+    slot addAttendeeButton;
+} {
+    Group {
+        slot attendeeRows {
+            ForEach($syncUp.attendees) { $attendee in
+                TextField(namePlaceholder, text: $attendee.name);
+            }
+            .onDelete(perform: syncUp.deleteAttendees);
+        }
+        slot addAttendeeButton {
+            Button(addLabel, action: syncUp.appendEmptyAttendee);
+        }
+    }
+}

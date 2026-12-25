@@ -1,0 +1,348 @@
+namespace stebe
+
+pub fn base_design_module() -> str {
+    r#"module DesignSystem;
+
+export tokens {
+    color surface   #FFFFFF #0B0B0C;
+    color elevated  #F4F5F7 #1C1C1E;
+    color ink       #161616 #F5F5F7;
+    color muted     #59675D #A8B5AD;
+    color accent    #1D4ED8 #60A5FA;
+    color onAccent  #FFFFFF #0B0B0C;
+
+    pair ink on surface;
+    pair muted on surface;
+    pair ink on elevated;
+    pair onAccent on accent;
+
+    type pageTitle  28 bold     rank 4;
+    type cardTitle  17 semibold rank 3;
+    type body       16 regular  rank 2;
+    type secondary  13 regular  rank 1;
+
+    space tight     6;
+    space standard  12;
+    radius card     14;
+    radius control  10;
+    hitTarget touch 44;
+}
+
+export role pageTitle  { type: pageTitle; color: ink; }
+export role cardTitle  { type: cardTitle; color: ink; }
+export role secondary  { type: secondary; color: muted; }
+export role primaryCta { type: cardTitle; color: onAccent; fill: accent;   minHit: touch; radius: control; }
+export role peerChoice { type: body;      color: ink;      fill: elevated; minHit: touch; radius: control; }
+"#
+}
+
+pub fn compile_modules(move modules: Vec<StebeModule>) -> CompiledProject fails { Problem } {
+    try { compile_modules_all(move modules)? } catch { ProblemList { items } => fail items[0].clone() }
+}
+
+pub fn compile_error(files: Vec<(str, str)>) -> str {
+    try {
+        let mods = Vec.new<StebeModule>()
+        for pair in files { mods.push(parse_module(pair.0, pair.1)?) }
+        let _ = compile_modules(move mods)?
+        ""
+    } catch {
+        Problem { code, message, .. } => "[$code] $message"
+    }
+}
+
+test "shift-left 1: rejects files over 180 lines" {
+    let huge = "module Huge;\n"
+    let i = 0u64
+    while i < 185 { huge.push("// filler line\n"); i += 1 }
+    let e = compile_error([("Huge.stebe", huge)])
+    assert e.contains("E_MODULE_SIZE")
+}
+
+test "shift-left 2: rejects components reaching into global model state" {
+    let bad = r#"module BadComp;
+import DesignSystem;
+export component LeakyRow(title: String) {
+    VStack { Text(model.secretName).role(cardTitle); }
+}
+"#
+    let e = compile_error([("DesignSystem.stebe", base_design_module()), ("BadComp.stebe", bad)])
+    assert e.contains("E_GLOBAL_STATE")
+}
+
+test "shift-left 3: rejects shallow pass-through wrapper components" {
+    let bad = r#"module Wrappers;
+import DesignSystem;
+export component RealTile(label: String) requires { slot title; } {
+    VStack { slot title { Text(label).role(cardTitle); } }
+}
+export component PointlessWrapper(label: String) {
+    RealTile(label);
+}
+"#
+    let e = compile_error([("DesignSystem.stebe", base_design_module()), ("Wrappers.stebe", bad)])
+    assert e.contains("E_SHALLOW_WRAPPER")
+}
+
+test "shift-left 4: enforces private-by-default across modules" {
+    let lib = r#"module InternalLib;
+import DesignSystem;
+component PrivateRow(label: String) {
+    VStack { Text(label).role(cardTitle); }
+}
+"#
+    let caller = r#"module CallerFlow;
+import DesignSystem;
+import InternalLib;
+export flow MainFlow(label: String) {
+    state idle;
+    view idle { PrivateRow(label); }
+}
+"#
+    let e = compile_error([
+        ("DesignSystem.stebe", base_design_module()),
+        ("InternalLib.stebe", lib),
+        ("CallerFlow.stebe", caller),
+    ])
+    assert e.contains("E_PRIVATE_SYMBOL")
+}
+
+test "shift-left 5: rejects failing WCAG contrast in dark mode and sub-44pt hit targets" {
+    let bad_contrast = r#"module BadTokens;
+export tokens {
+    color surface #FFFFFF #111111;
+    color ink     #161616 #222222;
+    pair ink on surface;
+}
+"#
+    assert compile_error([("BadTokens.stebe", bad_contrast)]).contains("E_CONTRAST")
+
+    let bad_hit = r#"module BadHit;
+export tokens {
+    hitTarget tiny 32;
+}
+"#
+    assert compile_error([("BadHit.stebe", bad_hit)]).contains("E_HIT_TARGET")
+}
+
+test "shift-left 6: rejects inverted type hierarchy and raw magic literals" {
+    let inverted = r#"module Inverted;
+export tokens {
+    type pageTitle 12 bold rank 4;
+    type secondary 24 regular rank 1;
+}
+"#
+    assert compile_error([("Inverted.stebe", inverted)]).contains("E_TYPE_HIERARCHY")
+
+    let raw_copy = r#"module RawCopy;
+import DesignSystem;
+export component BadCard {
+    VStack { Text("Hardcoded slop").role(cardTitle); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("RawCopy.stebe", raw_copy)]).contains("E_RAW_COPY")
+}
+
+test "shift-left 7: rejects variant dropping required slot or burying it in Menu" {
+    let base_row = r#"module PantryRow;
+import DesignSystem;
+export component IngredientRow(item: PantryItem, choices: [StockChoice], onPick: effect(StockChoice)) requires {
+    slot name;
+    slot shopBadge;
+    slot stockChoices;
+} {
+    VStack {
+        slot name { Text(item.name).role(cardTitle); }
+        slot shopBadge { Text(item.shopName).role(secondary); }
+        slot stockChoices { peerChoices(choices, role: peerChoice, action: onPick); }
+    }
+}
+export variant threeColumn of IngredientRow {
+    HStack {
+        slot name { Text(item.name).role(cardTitle); }
+        slot stockChoices { peerChoices(choices, role: peerChoice, action: onPick); }
+    }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("PantryRow.stebe", base_row)]).contains("E_DROPPED_SLOT")
+
+    let buried_row = r#"module PantryRowBuried;
+import DesignSystem;
+export component IngredientRow(item: PantryItem, choices: [StockChoice], onPick: effect(StockChoice)) requires {
+    slot name;
+    slot stockChoices;
+} {
+    VStack {
+        slot name { Text(item.name).role(cardTitle); }
+        slot stockChoices { peerChoices(choices, role: peerChoice, action: onPick); }
+    }
+}
+export variant hiddenInMenu of IngredientRow {
+    VStack {
+        slot name { Text(item.name).role(cardTitle); }
+        Menu(copy.pantry.options) {
+            slot stockChoices { peerChoices(choices, role: peerChoice, action: onPick); }
+        }
+    }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("PantryRowBuried.stebe", buried_row)]).contains("E_DEMOTED_SLOT")
+}
+
+test "shift-left 8: rejects unreachable flow states and illegal cross-state actions" {
+    let bad_flow = r#"module BadFlow;
+import DesignSystem;
+export flow QuizFlow {
+    state asking;
+    state orphan;
+    view asking { Text(copy.quiz.prompt).role(pageTitle); }
+    view orphan { Text(copy.quiz.done).role(pageTitle); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadFlow.stebe", bad_flow)]).contains("E_UNREACHABLE_STATE")
+
+    let illegal_act = r#"module IllegalAction;
+import DesignSystem;
+export flow QuizFlow {
+    state asking;
+    state done;
+    action finish from asking { become done; }
+    action restart from done { become asking; }
+    view asking {
+        VStack {
+            Button(copy.quiz.restart, action: restart).role(primaryCta);
+        }
+    }
+    view done { Text(copy.quiz.done).role(pageTitle); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("IllegalAction.stebe", illegal_act)]).contains("E_ILLEGAL_ACTION")
+}
+
+test "positive: multi-module meal planner slice compiles cleanly and emits Protobuf" {
+    let row_mod = r#"module PantryRow;
+import DesignSystem;
+export component IngredientRow(item: PantryItem, choices: [StockChoice], onPick: effect(StockChoice)) requires {
+    slot name;
+    slot shopBadge;
+    slot stockChoices;
+} {
+    VStack(alignment: .leading, spacing: space.tight) {
+        slot name { Text(item.name).role(cardTitle); }
+        slot shopBadge { Text(item.shopName).role(secondary); }
+        slot stockChoices { peerChoices(choices, role: peerChoice, action: onPick); }
+    }
+    .padding(space.standard)
+    .background(color.elevated)
+    .clipShape(RoundedRectangle(cornerRadius: radius.card, style: .continuous));
+}
+export variant compact of IngredientRow {
+    HStack(spacing: space.standard) {
+        slot name { Text(item.name).role(cardTitle); }
+        slot shopBadge { Text(item.shopName).role(secondary); }
+        slot stockChoices { peerChoices(choices, role: peerChoice, action: onPick); }
+    }
+}
+"#
+    let flow_mod = r#"module PantryFlow;
+import DesignSystem;
+import PantryRow;
+export flow PantryCheckFlow(items: [PantryItem], onPick: effect(StockChoice)) {
+    state checking;
+    state ready;
+    action markComplete from checking { become ready; }
+    action reopen from ready { become checking; }
+    view checking {
+        VStack(spacing: space.standard) {
+            Text(copy.pantry.title).role(pageTitle);
+            ForEach(items) { item in
+                IngredientRow(item: item, choices: item.choices, onPick: onPick);
+            }
+            Button(copy.pantry.done, action: markComplete).role(primaryCta);
+        }
+    }
+    view ready {
+        VStack(spacing: space.standard) {
+            Text(copy.pantry.allSet).role(pageTitle);
+            Button(copy.pantry.recheck, action: reopen).role(primaryCta);
+        }
+    }
+}
+"#
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("PantryRow.stebe", row_mod)?)
+    mods.push(parse_module("PantryFlow.stebe", flow_mod)?)
+    let proj = compile_modules(move mods)?
+    let pb = encode_graph_protobuf(proj.modules, proj.index, proj.design, "base")
+    assert pb.len() > 40
+    let imp = format_impact(proj.modules, proj.index, "IngredientRow")
+    assert imp.contains("PantryFlow.PantryCheckFlow")
+}
+
+test "shift-left 9: rejects journeys tapping illegal actions in current state" {
+    let flow_mod = r#"
+module PracticeFlow;
+import DesignSystem;
+export flow Drill {
+    state prompt;
+    state checking;
+    state feedback;
+    request grade from prompt -> checking { on .ok -> become feedback; }
+    action finish from feedback { become prompt; }
+    view prompt { Button(copy.go, action: grade).role(primaryCta); }
+    view checking { Text(copy.wait).role(pageTitle); }
+    view feedback { Button(copy.done, action: finish).role(primaryCta); }
+}
+"#
+    let app_mod = r#"
+module App;
+import PracticeFlow;
+app DrillApp {
+    tab practice(copy.t, copy.i) -> Drill;
+    provide preview {}
+    journey bad from practice using preview {
+        tap grade;
+        tap finish;
+    }
+}
+"#
+    let msg = compile_error([
+        ("DesignSystem.stebe", base_design_module()),
+        ("PracticeFlow.stebe", flow_mod),
+        ("App.stebe", app_mod),
+    ])
+    assert msg.contains("E_JOURNEY_ILLEGAL")
+}
+
+test "shift-left 10: rejects terse generic names, arbitrary global identifiers, raw .font, and incomplete flow variants" {
+    let terse = "module BadName;\nimport DesignSystem;\nexport component Card(title: String) { Text(title).role(pageTitle); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadName.stebe", terse)]).contains("E_TERSE_NAME")
+    let arbitrary_global = "module BadGlobal;\nimport DesignSystem;\nexport component DinnerSummaryCard(dish: Dish) { Text(KitchenStore.shared.title).role(pageTitle); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadGlobal.stebe", arbitrary_global)]).contains("E_GLOBAL_STATE")
+    let raw_font = "module BadFont;\nimport DesignSystem;\nexport component DinnerSummaryCard(title: String) { Text(title).font(.title); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadFont.stebe", raw_font)]).contains("E_RAW_FONT")
+    let bad_flow_var = r#"
+module PlanFlow;
+import DesignSystem;
+export flow WeeklyPlanFlow {
+    state cards;
+    state list;
+    action toggleList from cards { become list; }
+    action toggleCards from list { become cards; }
+    view cards { Button(copy.list, action: toggleList).role(primaryCta); }
+    view list { Button(copy.cards, action: toggleCards).role(primaryCta); }
+}
+export variant broken of WeeklyPlanFlow { view cards { Text(copy.onlyOne).role(pageTitle); } }
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("PlanFlow.stebe", bad_flow_var)]).contains("E_MISSING_VARIANT_STATE")
+}
+
+test "shift-left 11: rejects legacy schema/world literals and bad concentric border geometry" {
+    let bad_schema = "module LegacySchema;\nexport schema Item { id: String, count: Int }\n"
+    assert compile_error([("LegacySchema.stebe", bad_schema)]).contains("E_OLD_SYNTAX")
+    let bad_world = "module LegacyWorld;\nexport world w: Item { id: \"a\" }\n"
+    assert compile_error([("LegacyWorld.stebe", bad_world)]).contains("E_OLD_SYNTAX")
+    let bad_concentric = "module BadBorder;\nimport DesignSystem;\nexport component SignBox(title: String) { Text(title).role(pageTitle).concentricBorder(color.ink, outer: radius.control, inset: space.standard); }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadBorder.stebe", bad_concentric)]).contains("E_CONCENTRIC_RADIUS")
+}

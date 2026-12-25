@@ -1,0 +1,272 @@
+namespace stebe
+
+// Shared compiler-derived storyboard screen manifest used by both
+// `StebeStoryboardHost.swift` emission and `app_graph.pb` encoding so they cannot drift.
+
+pub struct AppFlowBinding {
+    flow: FlowDecl,
+    flow_qname: str,
+    args: Vec<ViewArg>,
+}
+
+pub struct StoryboardScreenPlan {
+    screen_site_id: str,
+    flow_qname: str,
+    flow_name: str,
+    name: str,
+    presentation_kind: str, // "root_screen" | "pushed_detail" | "modal_sheet" | "alert" | "dialog"
+    display_title: str,
+    target_component: str,
+    caller_screen_site_ids: Vec<str>,
+    line: u64,
+    has_storyboard_job: bool,
+    initial_phase_expr: str,
+    initial_path_exprs: Vec<str>,
+    initial_sheet_expr: str,
+    initial_alert_name: str,
+    initial_alert_expr: str,
+}
+
+priv struct RouteMountNode {
+    state: str,
+    root_phase: str,
+    path: Vec<str>,
+}
+
+pub fn resolve_app_flow(app_mod: StebeModule, modules: Vec<StebeModule>, name: str) -> Option<(str, FlowDecl)> {
+    for f in app_mod.flows {
+        if f.name.text == name { return .Some(("${app_mod.name.text}.${f.name.text}", f.clone())) }
+    }
+    for imp in app_mod.imports {
+        for m in modules {
+            if m.name.text != imp.text { continue }
+            for f in m.flows {
+                if f.name.text == name { return .Some(("${m.name.text}.${f.name.text}", f.clone())) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn collect_app_flow_bindings(app: AppDecl, app_mod: StebeModule, modules: Vec<StebeModule>) -> Vec<AppFlowBinding> {
+    let out = Vec.new<AppFlowBinding>()
+    let seen = Set.new<str>()
+    if app.root_flow is .Some(rf) {
+        if resolve_app_flow(app_mod, modules, rf.text) is .Some(pair) {
+            if seen.insert(pair.0.clone()) {
+                out.push(AppFlowBinding { flow: pair.1, flow_qname: pair.0, args: app.root_flow_args.clone() })
+            }
+        }
+    }
+    for t in app.tabs {
+        if resolve_app_flow(app_mod, modules, t.flow_ref.text) is .Some(pair) {
+            if seen.insert(pair.0.clone()) {
+                out.push(AppFlowBinding { flow: pair.1, flow_qname: pair.0, args: t.flow_args.clone() })
+            }
+        }
+    }
+    move out
+}
+
+priv fn state_case_expr(s: StateDecl) -> Option<str> {
+    if s.param_ty.is_empty() { return .Some(".${swift_ident(s.name.text)}") }
+    if !s.sample_expr.is_empty() {
+        return .Some(".${swift_ident(s.name.text)}(${map_token_expr(s.sample_expr)})")
+    }
+    .None
+}
+
+priv fn find_state_decl(f: FlowDecl, name: str) -> Option<StateDecl> {
+    for s in f.states {
+        if s.name.text == name { return .Some(s.clone()) }
+    }
+    .None
+}
+
+priv fn first_root_state_name(f: FlowDecl) -> str {
+    for s in f.states {
+        if !s.is_route { return s.name.text.clone() }
+    }
+    ""
+}
+
+priv fn resolve_mount_for_state(f: FlowDecl, target_name: str) -> Option<(str, Vec<str>)> {
+    let .Some(target_decl) = find_state_decl(f, target_name) else { return .None }
+    let .Some(target_expr) = state_case_expr(target_decl) else { return .None }
+    let default_root = first_root_state_name(f)
+
+    if !target_decl.is_route {
+        let phase_expr = if target_name == default_root { "" } else { move target_expr }
+        return .Some((move phase_expr, Vec.new<str>()))
+    }
+
+    let queue = Vec.new<RouteMountNode>()
+    let visited = Set.new<str>()
+    for s in f.states {
+        if s.is_route { continue }
+        if state_case_expr(s) is .Some(rexpr) {
+            let phase_arg = if s.name.text == default_root { "" } else { move rexpr }
+            if visited.insert(s.name.text.clone()) {
+                queue.push(RouteMountNode {
+                    state: s.name.text.clone(), root_phase: move phase_arg, path: Vec.new<str>(),
+                })
+            }
+        }
+    }
+    let qi = 0u64
+    while qi < queue.len() {
+        let cur = queue[qi].clone()
+        qi += 1
+        for act in f.actions {
+            if act.nav_op != "push" { continue }
+            let allowed = for fs in act.from_states { if fs.text == cur.state { break true } } else { false }
+            if !allowed { continue }
+            let next_name = act.target_state.text
+            let .Some(next_decl) = find_state_decl(f, next_name) else { continue }
+            let .Some(next_expr) = state_case_expr(next_decl) else { continue }
+            let next_path = cur.path.clone()
+            next_path.push(move next_expr)
+            if next_name == target_name {
+                return .Some((cur.root_phase.clone(), move next_path))
+            }
+            if visited.insert(next_name.clone()) {
+                queue.push(RouteMountNode {
+                    state: next_name.clone(), root_phase: cur.root_phase.clone(), path: move next_path,
+                })
+            }
+        }
+    }
+    .Some(("", [move target_expr]))
+}
+
+priv fn resolve_mount_from_candidates(f: FlowDecl, from_states: Vec<str>) -> Option<(str, Vec<str>)> {
+    for fs in from_states {
+        if resolve_mount_for_state(f, fs) is .Some(m) { return .Some(move m) }
+    }
+    let def_root = first_root_state_name(f)
+    if !def_root.is_empty() { return resolve_mount_for_state(f, def_root) }
+    .None
+}
+
+priv fn push_unique_str(mut items: Vec<str>, val: str) {
+    for it in items {
+        if it == val { return }
+    }
+    items.push(val.clone())
+}
+
+pub fn collect_flow_storyboard_screens(f: FlowDecl, fq: str) -> Vec<StoryboardScreenPlan> {
+    let out = Vec.new<StoryboardScreenPlan>()
+    let fname = f.name.text
+
+    for s in f.states {
+        let callers = Vec.new<str>()
+        for act in f.actions {
+            if act.present_sheet.is_none() && act.present_alert.is_none()
+                && act.nav_op != "pop" && act.nav_op != "popToRoot"
+                && act.target_state.text == s.name.text
+            {
+                for fs in act.from_states {
+                    if fs.text != s.name.text { push_unique_str(mut callers, "$fname.${fs.text}") }
+                }
+            }
+        }
+        for req in f.requests {
+            if req.pending_state.text == s.name.text {
+                for fs in req.from_states {
+                    if fs.text != s.name.text { push_unique_str(mut callers, "$fname.${fs.text}") }
+                }
+            }
+            for arm in req.arms {
+                if arm.target_state.text == s.name.text && req.pending_state.text != s.name.text {
+                    push_unique_str(mut callers, "$fname.${req.pending_state.text}")
+                }
+            }
+        }
+        let kind = if s.is_route { "pushed_detail" } else { "root_screen" }
+        let mount = resolve_mount_for_state(f, s.name.text)
+        let has_job = mount.is_some()
+        let phase_expr = if mount is .Some(m) { m.0.clone() } else { "" }
+        let path_exprs = if mount is .Some(m) { m.1.clone() } else { Vec.new<str>() }
+        out.push(StoryboardScreenPlan {
+            screen_site_id: "$fname.${s.name.text}", flow_qname: fq.clone(), flow_name: fname.clone(),
+            name: s.name.text.clone(), presentation_kind: move kind, display_title: s.name.text.clone(),
+            target_component: "", caller_screen_site_ids: move callers, line: s.name.span.line,
+            has_storyboard_job: has_job, initial_phase_expr: move phase_expr, initial_path_exprs: move path_exprs,
+            initial_sheet_expr: "", initial_alert_name: "", initial_alert_expr: "",
+        })
+    }
+
+    for act in f.actions {
+        let .Some(sh) = act.present_sheet else { continue }
+        let callers = Vec.new<str>()
+        let from_names = Vec.new<str>()
+        for fs in act.from_states {
+            push_unique_str(mut callers, "$fname.${fs.text}")
+            push_unique_str(mut from_names, fs.text)
+        }
+        let sheet_expr = if act.param_ty.is_empty() {
+            ".${swift_ident(act.name.text)}"
+        } else if !act.sample_expr.is_empty() {
+            ".${swift_ident(act.name.text)}(${map_token_expr(act.sample_expr)})"
+        } else {
+            ""
+        }
+        let mount: Option<(str, Vec<str>)> = if !sheet_expr.is_empty() { resolve_mount_from_candidates(f, from_names) } else { .None }
+        let has_job = !sheet_expr.is_empty() && mount.is_some()
+        let phase_expr = if mount is .Some(m) { m.0.clone() } else { "" }
+        let path_exprs = if mount is .Some(m) { m.1.clone() } else { Vec.new<str>() }
+        out.push(StoryboardScreenPlan {
+            screen_site_id: "$fname.sheet.${act.name.text}", flow_qname: fq.clone(), flow_name: fname.clone(),
+            name: act.name.text.clone(), presentation_kind: "modal_sheet", display_title: sh.text.clone(),
+            target_component: sh.text.clone(), caller_screen_site_ids: move callers, line: act.name.span.line,
+            has_storyboard_job: has_job, initial_phase_expr: move phase_expr, initial_path_exprs: move path_exprs,
+            initial_sheet_expr: move sheet_expr, initial_alert_name: "", initial_alert_expr: "",
+        })
+    }
+
+    for al in f.alerts {
+        let callers = Vec.new<str>()
+        let from_names = Vec.new<str>()
+        let fallback_sample = ""
+        for act in f.actions {
+            let .Some(pal) = act.present_alert else { continue }
+            if pal.text != al.name.text { continue }
+            if fallback_sample.is_empty() && !act.sample_expr.is_empty() {
+                fallback_sample = act.sample_expr.clone()
+            }
+            for fs in act.from_states {
+                push_unique_str(mut callers, "$fname.${fs.text}")
+                push_unique_str(mut from_names, fs.text)
+            }
+        }
+        let sample_src = if !al.sample_expr.is_empty() { al.sample_expr.clone() } else { move fallback_sample }
+        let alert_val = if al.param_ty.is_empty() { "true" }
+            else if !sample_src.is_empty() { map_token_expr(sample_src) }
+            else { "" }
+        let mount: Option<(str, Vec<str>)> = if !alert_val.is_empty() { resolve_mount_from_candidates(f, from_names) } else { .None }
+        let has_job = !alert_val.is_empty() && mount.is_some()
+        let phase_expr = if mount is .Some(m) { m.0.clone() } else { "" }
+        let path_exprs = if mount is .Some(m) { m.1.clone() } else { Vec.new<str>() }
+        let kind = if al.is_dialog { "dialog" } else { "alert" }
+        out.push(StoryboardScreenPlan {
+            screen_site_id: "$fname.alert.${al.name.text}", flow_qname: fq.clone(), flow_name: fname.clone(),
+            name: al.name.text.clone(), presentation_kind: move kind, display_title: al.name.text.clone(),
+            target_component: "", caller_screen_site_ids: move callers, line: al.name.span.line,
+            has_storyboard_job: has_job, initial_phase_expr: move phase_expr, initial_path_exprs: move path_exprs,
+            initial_sheet_expr: "", initial_alert_name: al.name.text.clone(), initial_alert_expr: move alert_val,
+        })
+    }
+
+    move out
+}
+
+pub fn collect_app_storyboard_screens(app: AppDecl, app_mod: StebeModule, modules: Vec<StebeModule>) -> Vec<StoryboardScreenPlan> {
+    let out = Vec.new<StoryboardScreenPlan>()
+    for binding in collect_app_flow_bindings(app, app_mod, modules) {
+        for sp in collect_flow_storyboard_screens(binding.flow, binding.flow_qname) {
+            out.push(sp.clone())
+        }
+    }
+    move out
+}

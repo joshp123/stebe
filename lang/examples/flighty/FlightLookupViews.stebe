@@ -1,0 +1,157 @@
+module FlightLookupViews;
+import DesignSystem;
+import FlightyRoles;
+import SchemaAndWorld;
+import FlightyCopy;
+import FlightHeroCard;
+
+export component FlightsSegmentBar(
+    isUpcoming: Bool,
+    onUpcoming: effect(),
+    onPast: effect(),
+) requires {
+    slot upcomingButton;
+    slot pastButton;
+} {
+    HStack(spacing: space.tight) {
+        slot upcomingButton {
+            when(isUpcoming) {
+                Button(FlightsCopy.upcomingSegment, action: onUpcoming).role(segmentButtonActive);
+            } else {
+                Button(FlightsCopy.upcomingSegment, action: onUpcoming).role(segmentButtonIdle);
+            }
+        }
+        slot pastButton {
+            when(isUpcoming) {
+                Button(FlightsCopy.pastSegment, action: onPast).role(segmentButtonIdle);
+            } else {
+                Button(FlightsCopy.pastSegment, action: onPast).role(segmentButtonActive);
+            }
+        }
+    }
+}
+
+export component QuickLookupScreen(
+    store: FlightyStore,
+    query: binding(String),
+    onLookup: effect(String),
+    onCancel: effect(),
+) requires {
+    slot searchForm;
+    slot quickPicks;
+} {
+    VStack(alignment: .leading, spacing: space.section) {
+        slot searchForm {
+            VStack(alignment: .leading, spacing: space.gutter) {
+                Text(FlightsCopy.quickLookupSubtitle).role(rowSubtitle);
+                TextField(FlightsCopy.quickLookupPlaceholder, text: $query)
+                    .padding(space.gutter)
+                    .background(color.elevated, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous));
+                Button(FlightsCopy.lookupButton, action: onLookup(query)).role(primaryActionButton);
+            }
+            .padding(space.standard)
+            .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: radius.card, style: .continuous)
+                    .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+            }
+        }
+        slot quickPicks {
+            VStack(alignment: .leading, spacing: space.gutter) {
+                Text(FlightsCopy.quickPicksHeading).role(telemetryLabel);
+                ForEach(store.quickPickOptions) { option in
+                    Button(action: onLookup(option.code)) {
+                        HStack(spacing: space.gutter) {
+                            Text(option.label).role(rowTitle);
+                            Spacer();
+                            Icon(icon.chevron).role(rowSubtitleSingle);
+                        }
+                        .padding(space.standard)
+                        .frame(maxWidth: .infinity, minHeight: hitTarget.tap, alignment: .leading)
+                        .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
+                                .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                        }
+                    }
+                    .buttonStyle(.plain);
+                }
+            }
+        }
+        Spacer();
+    }
+    .padding(space.standard)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(color.ground)
+    .navigationTitle(FlightsCopy.quickLookupTitle)
+    .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+            Button(FlightsCopy.cancelLabel, action: onCancel);
+        }
+    }
+}
+
+export component LookupResultScreen(
+    flight: FlightRecord,
+    onAddFlight: effect(),
+    onOpenDetail: effect(String),
+    onBack: effect(),
+) requires {
+    slot matchPreview;
+    slot matchActions;
+} {
+    VStack(alignment: .leading, spacing: space.section) {
+        slot matchPreview {
+            LiveFlightHeroCard(flight: flight, onOpenDetail: onOpenDetail);
+        }
+        slot matchActions {
+            VStack(spacing: space.gutter) {
+                Button(action: onAddFlight) { Text(FlightsCopy.addToMyFlights).role(primaryActionButton); }
+                .buttonStyle(.plain);
+                Button(action: onBack) { Text(FlightsCopy.backToBoard).role(secondaryActionButton); }
+                .buttonStyle(.plain);
+            }
+        }
+        Spacer();
+    }
+    .padding(space.standard)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(color.ground)
+    .navigationTitle(FlightsCopy.lookupFoundTitle);
+}
+
+export component LookupErrorScreen(
+    errorMessage: String,
+    onRetry: effect(),
+    onBack: effect(),
+) requires {
+    slot errorBody;
+} {
+    slot errorBody {
+        VStack(spacing: space.standard) {
+            Icon(icon.warning).role(redIconAccent);
+            Text(FlightsCopy.lookupErrorTitle).role(flightNumberHeading);
+            Text(errorMessage).role(statusMutedCenter);
+            Button(FlightsCopy.retryLookup, action: onRetry).role(primaryActionButton);
+            Button(FlightsCopy.backToBoard, action: onBack).role(secondaryActionButton);
+        }
+        .padding(space.section)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(color.ground)
+        .navigationTitle(FlightsCopy.quickLookupTitle)
+        .navigationBarTitleDisplayMode(.inline);
+    }
+}
+
+export component FlightLoadingScreen requires {
+    slot spinner;
+} {
+    slot spinner {
+        VStack(spacing: space.gutter) {
+            ProgressView();
+            Text(FlightsCopy.lookingUpTitle).role(statusMutedCenter);
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(color.ground);
+    }
+}

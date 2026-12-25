@@ -3,49 +3,70 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Stebe · App Tree</title>
+  <title>Stebe · Interactive iOS SwiftUI App Storyboards</title>
+  <meta name="description" content="Interactive native iOS 27 SwiftUI app storyboards compiled from Stebe (.stebe UI + .proto data contracts, 0 hand-written SwiftUI views, 94 compile-time checks, 10 optical redliner checks)." />
+  <meta property="og:title" content="Stebe · Compiled UI Language for Native iOS SwiftUI Apps" />
+  <meta property="og:description" content="Click through real iOS 27 app storyboards compiled with zero hand-written SwiftUI views: Apple Reminders, Flighty, and Point-Free SyncUps." />
+  <meta property="og:type" content="website" />
+  <link rel="alternate" type="text/plain" title="Stebe LLM technical reference" href="./llms.txt" />
   <link rel="icon" href="data:," />
-  <link rel="stylesheet" href="/styles/spatial_canvas_studio.css" />
+  <link rel="stylesheet" href="./styles/spatial_canvas_studio.css" />
 </head>
 <body class="studio-desk-light" data-active-tab="map">
   <header class="studio-topbar" role="banner">
     <div class="topbar-left">
       <div class="topbar-brand">
-        <span class="toolbar-app-name" id="toolbarAppName">Loading…</span>
-        <span class="sync-status-pill" id="syncStatusPill" title="Live Swift compiler sync status">
+        <span class="stebe-brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <rect x="2" y="2" width="5.5" height="8" rx="1.6" stroke="currentColor" stroke-width="1.5"/>
+            <rect x="10.5" y="2" width="5.5" height="5.5" rx="1.6" stroke="currentColor" stroke-width="1.5"/>
+            <rect x="10.5" y="10.5" width="5.5" height="5.5" rx="1.6" fill="currentColor" opacity="0.22" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M7.5 6H10.5M4.75 10V13.25H10.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span class="toolbar-app-name" id="toolbarAppName">Stebe</span>
+        <span class="sync-status-pill" id="syncStatusPill" hidden title="Live Swift compiler sync status">
           <span class="sync-status-dot" id="syncStatusDot"></span>
           <span class="sync-status-text" id="syncStatusText">In sync</span>
         </span>
       </div>
 
+      <div class="pill-switcher app-switcher" id="appSwitcher" role="group" aria-label="Demo applications" hidden></div>
+
       <span class="topbar-sep" aria-hidden="true"></span>
 
       <nav class="topbar-tabs" role="tablist" aria-label="Workspace views">
-        <button class="segmented-tab is-active" role="tab" aria-selected="true" data-tab="map" type="button">App Tree</button>
+        <button class="segmented-tab is-active" role="tab" aria-selected="true" data-tab="map" type="button">
+          <span class="tab-desktop-prefix">App </span>Tree
+        </button>
+        <button class="segmented-tab" role="tab" aria-selected="false" data-tab="redline" type="button">
+          Redline
+          <span class="redline-tab-dot" id="redlineTabDot" hidden aria-hidden="true"></span>
+        </button>
         <button class="segmented-tab" role="tab" aria-selected="false" data-tab="components" type="button">
-          Shared Components
+          Components
           <span class="tab-count-badge" id="sharedComponentsCount">0</span>
         </button>
       </nav>
     </div>
 
     <div class="topbar-right">
-      <div class="pill-switcher" id="deviceSwitcher" role="group" aria-label="Device profile">
+      <div class="pill-switcher" id="deviceSwitcher" role="group" aria-label="Device profile" hidden>
         <button class="pill-option is-active" data-device="iphone-17-pro" type="button">17 Pro</button>
         <button class="pill-option" data-device="iphone-12-mini" type="button">12 mini</button>
       </div>
 
-      <div class="pill-switcher" id="appearanceSwitcher" role="group" aria-label="Appearance">
+      <div class="pill-switcher" id="appearanceSwitcher" role="group" aria-label="App appearance">
         <button class="pill-option is-active" data-appearance="light" type="button">Light</button>
         <button class="pill-option" data-appearance="dark" type="button">Dark</button>
       </div>
 
-      <div class="pill-switcher" id="dynamicTypeSwitcher" role="group" aria-label="Dynamic Type size">
+      <div class="pill-switcher" id="dynamicTypeSwitcher" role="group" aria-label="Dynamic Type size" hidden>
         <button class="pill-option is-active" data-dyntype="default" type="button" title="Default Dynamic Type (100%)">100%</button>
         <button class="pill-option" data-dyntype="accessibility_large" type="button" title="Accessibility Large Dynamic Type (AX1)">AX1</button>
       </div>
 
-      <div class="scenario-popover-anchor" id="scenarioSwitcherAnchor">
+      <div class="scenario-popover-anchor" id="scenarioSwitcherAnchor" hidden>
         <button class="toolbar-action-pill" id="scenarioTriggerButton" type="button" aria-haspopup="listbox" aria-expanded="false">
           <span class="scenario-dot"></span>
           <span id="scenarioTriggerLabel">Scenario</span>
@@ -62,10 +83,7 @@
         <button class="toolbar-icon-pill is-active topbar-desktop-only" id="interactiveToggleButton" type="button" title="Toggle interactive click-through hotspots (I)">
           <span>Interactive</span>
         </button>
-        <button class="toolbar-icon-pill" id="fitAllButton" type="button" title="Fit visible graph to screen (F)">
-          <span>Fit</span>
-        </button>
-        <button class="toolbar-icon-pill icon-only topbar-desktop-only" id="deskThemeToggle" type="button" title="Toggle drafting desk Light / Dark">
+        <button class="toolbar-icon-pill icon-only" id="deskThemeToggle" type="button" title="Toggle canvas desk theme">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <circle cx="8" cy="8" r="3.1" stroke="currentColor" stroke-width="1.4"/>
             <path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.58 3.58l1.06 1.06M11.36 11.36l1.06 1.06M12.42 3.58l-1.06 1.06M4.64 11.36l-1.06 1.06" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
@@ -75,12 +93,13 @@
     </div>
   </header>
 
-  <nav class="floating-flow-dock" id="flowFocusBar" aria-label="User flows"></nav>
+  <nav class="floating-flow-dock" id="flowFocusBar" aria-label="User flows" hidden></nav>
 
   <div class="illumination-banner" id="illuminationBanner" hidden>
+    <span class="illumination-dot" aria-hidden="true"></span>
     <span id="illuminationBannerText"></span>
     <button class="illumination-action-button" id="illuminationBackButton" type="button" hidden>← Back</button>
-    <button class="illumination-clear-button" id="illuminationClearButton" type="button" aria-label="Clear">×</button>
+    <button class="illumination-clear-button" id="illuminationClearButton" type="button" aria-label="Clear focus">×</button>
   </div>
 
   <main class="studio-workspace">
@@ -92,19 +111,55 @@
         <div class="edge-labels-layer" id="edgeLabelsLayer"></div>
       </div>
 
+      <div class="canvas-minimap-card" id="canvasMinimapCard" aria-label="Canvas overview minimap">
+        <canvas class="canvas-minimap-canvas" id="canvasMinimapCanvas" width="320" height="200"></canvas>
+        <div class="minimap-viewport-box" id="minimapViewportBox"></div>
+      </div>
+
       <div class="canvas-bottom-hud">
-        <span class="zoom-readout-pill" id="zoomReadoutPill">100%</span>
-        <span class="hint-readout-pill" id="canvasSummaryPill">Click controls to step through flows · F to fit</span>
+        <div class="canvas-bottom-controls">
+          <button class="hud-pill-btn" id="railsModeToggle" type="button" hidden title="Toggle optical alignment rails overlay (R)">
+            <span class="rails-icon-bars" aria-hidden="true"><span></span><span></span></span>
+            <span id="railsModeLabel">Rails</span>
+          </button>
+
+          <button class="hud-pill-btn" id="edgesModeToggle" type="button" hidden title="Toggle all shared/secondary edges (E)">
+            <span class="hud-edge-dot"></span>
+            <span id="edgesModeLabel">Clean tree</span>
+          </button>
+
+          <div class="hud-zoom-group" role="group" aria-label="Zoom controls">
+            <button class="hud-zoom-btn" id="zoomOutButton" type="button" title="Zoom out (-)" aria-label="Zoom out">−</button>
+            <button class="hud-zoom-readout" id="zoomReadoutPill" type="button" title="Fit to screen (F)">100%</button>
+            <button class="hud-zoom-btn" id="zoomInButton" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
+            <button class="hud-fit-btn" id="fitAllButton" type="button" title="Fit visible graph to screen (F)">Fit</button>
+          </div>
+        </div>
+        <span class="hint-readout-pill" id="canvasSummaryPill">Hover any screen to trace · Click to focus</span>
       </div>
     </section>
 
     <aside class="screen-inspector-drawer" id="screenInspectorDrawer" hidden aria-label="Screen inspector"></aside>
+
+    <section class="studio-panel-view" id="redlineAuditView" hidden aria-label="Optical alignment redline audit"></section>
 
     <section class="studio-panel-view" id="componentsGalleryView" hidden aria-label="Shared SwiftUI components"></section>
   </main>
 
   <div class="studio-toast-tooltip" id="studioToastTooltip" hidden></div>
 
-  <script type="module" src="/js/spatial_canvas_app.js"></script>
+  <script type="module" src="./js/spatial_canvas_app.js"></script>
+  <noscript>
+    <main style="max-width:760px;margin:48px auto;padding:0 20px;font:15px/1.6 -apple-system,BlinkMacSystemFont,sans-serif;color:#111827">
+      <h1>Stebe · Compiled UI Language for Native iOS SwiftUI Apps</h1>
+      <p>Stebe compiles <code>.stebe</code> UI modules and <code>.proto</code> data contracts into idiomatic native iOS 27 SwiftUI with zero hand-written SwiftUI views, 94 compile-time checks, 10 automated optical layout checks, and single-command Light &amp; Dark native storyboards.</p>
+      <ul>
+        <li><a href="https://github.com/joshp123/stebe">GitHub repository (MIT)</a></li>
+        <li><a href="./llms.txt">Machine-readable technical reference (llms.txt)</a></li>
+        <li><a href="https://github.com/joshp123/stebe/blob/main/docs/WHY_STEBE.md">Why Stebe beats raw SwiftUI for coding agents</a></li>
+        <li><a href="https://github.com/joshp123/stebe/blob/main/docs/ERROR_CODES.md">All 94 compile-time error codes &amp; 10 optical checks</a></li>
+      </ul>
+    </main>
+  </noscript>
 </body>
 </html>

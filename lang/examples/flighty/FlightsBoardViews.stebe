@@ -1,0 +1,144 @@
+module FlightsBoardViews;
+import DesignSystem;
+import FlightyRoles;
+import SchemaAndWorld;
+import FlightyCopy;
+import FlightHeroCard;
+import FlightLookupViews;
+
+export component FlightLoadErrorView(errorMessage: String, onLoadSampleData: effect()) requires {
+    slot errorBody;
+} {
+    slot errorBody {
+        VStack(spacing: space.standard) {
+            Icon(icon.warning).role(redIconAccent);
+            Text(FlightsCopy.loadErrorTitle).role(flightNumberHeading);
+            Text(errorMessage).role(statusMutedCenter);
+            Button(FlightsCopy.restoreSampleData, action: onLoadSampleData).role(primaryActionButton);
+        }
+        .padding(space.section)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(color.ground)
+        .navigationTitle(FlightsCopy.boardTitle);
+    }
+}
+
+export component UpcomingBoardView(
+    store: FlightyStore,
+    onShowUpcoming: effect(),
+    onShowPast: effect(),
+    onOpenDetail: effect(String),
+    onOpenQuickLookup: effect(),
+    onOpenAddSheet: effect(),
+) requires {
+    slot segmentHeader;
+    slot boardBody;
+} {
+    ScrollView {
+        VStack(alignment: .leading, spacing: space.section) {
+            slot segmentHeader {
+                FlightsSegmentBar(isUpcoming: true, onUpcoming: onShowUpcoming, onPast: onShowPast);
+            }
+            slot boardBody {
+                when(let active = store.activeFlight) {
+                    VStack(alignment: .leading, spacing: space.gutter) {
+                        Text(FlightsCopy.liveRadarHeading).role(telemetryLabel);
+                        LiveFlightHeroCard(flight: active, onOpenDetail: onOpenDetail);
+                    }
+                    when(store.hasSecondaryUpcomingFlights) {
+                        VStack(alignment: .leading, spacing: space.gutter) {
+                            Text(FlightsCopy.nextTripsHeading).role(sectionHeading);
+                            ForEach(store.secondaryUpcomingFlights) { leg in
+                                FlightBoardRow(flight: leg, onOpenDetail: onOpenDetail);
+                            }
+                        }
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label(FlightsCopy.emptyBoardTitle, icon: icon.plane);
+                    } description: {
+                        Text(FlightsCopy.emptyBoardBody);
+                    } actions: {
+                        Button(FlightsCopy.addFlightTitle, action: onOpenAddSheet);
+                    }
+                }
+            }
+        }
+        .padding(space.standard);
+    }
+    .background(color.ground)
+    .navigationTitle(FlightsCopy.boardTitle)
+    .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(action: onOpenQuickLookup) { Icon(icon.search); }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(action: onOpenAddSheet) { Icon(icon.plus); }
+        }
+    }
+}
+
+export component PastBoardView(
+    store: FlightyStore,
+    onShowUpcoming: effect(),
+    onShowPast: effect(),
+    onOpenDetail: effect(String),
+    onOpenQuickLookup: effect(),
+    onOpenAddSheet: effect(),
+) requires {
+    slot segmentHeader;
+    slot pastList;
+} {
+    ScrollView {
+        VStack(alignment: .leading, spacing: space.section) {
+            slot segmentHeader {
+                FlightsSegmentBar(isUpcoming: false, onUpcoming: onShowUpcoming, onPast: onShowPast);
+            }
+            slot pastList {
+                VStack(alignment: .leading, spacing: space.gutter) {
+                    Text(FlightsCopy.pastArchiveHeading).role(sectionHeading);
+                    ForEach(store.pastFlights) { leg in
+                        FlightBoardRow(flight: leg, onOpenDetail: onOpenDetail);
+                    }
+                }
+            }
+        }
+        .padding(space.standard);
+    }
+    .background(color.ground)
+    .navigationTitle(FlightsCopy.boardTitle)
+    .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(action: onOpenQuickLookup) { Icon(icon.search); }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(action: onOpenAddSheet) { Icon(icon.plus); }
+        }
+    }
+}
+
+export component FlightSearchResultsView(matches: [FlightRecord], onOpenDetail: effect(String)) requires {
+    slot resultsBody;
+} {
+    slot resultsBody {
+        when(matches.isEmpty) {
+            ContentUnavailableView {
+                Label(FlightsCopy.emptySearchTitle, icon: icon.search);
+            } description: {
+                Text(FlightsCopy.emptySearchBody);
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(color.ground);
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: space.gutter) {
+                    ForEach(matches) { leg in
+                        FlightBoardRow(flight: leg, onOpenDetail: onOpenDetail);
+                    }
+                }
+                .padding(space.standard);
+            }
+            .background(color.ground);
+        }
+    }
+}

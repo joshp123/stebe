@@ -1,0 +1,292 @@
+namespace stebe
+
+pub struct ResolvedRole {
+    qualified_name: str,
+    short_name: str,
+    type_token: str,
+    type_rank: u64,
+    point_size: u64,
+    color_token: str,
+    fill_token: str,
+    min_hit_pt: u64,
+    full_width: bool,
+    button_style: str,
+}
+
+pub struct DesignTable {
+    color_light: Map<str, str>,
+    color_dark: Map<str, str>,
+    type_size: Map<str, u64>,
+    type_rank: Map<str, u64>,
+    spaces: Map<str, u64>,
+    radii: Map<str, u64>,
+    hit_targets: Map<str, u64>,
+    roles: Map<str, ResolvedRole>,
+    base_slot_menu_depth: Map<str, Map<str, u64>>,
+}
+
+pub fn check_design_system(modules: Vec<StebeModule>, idx: SymbolIndex) -> DesignTable fails { Problem } {
+    let color_light = Map.new<str, str>()
+    let color_dark = Map.new<str, str>()
+    let color_names = Set.new<str>()
+    let type_size = Map.new<str, u64>()
+    let type_weight = Map.new<str, str>()
+    let type_rank = Map.new<str, u64>()
+    let spaces = Map.new<str, u64>()
+    let radii = Map.new<str, u64>()
+    let hit_targets = Map.new<str, u64>()
+    let icon_names = Set.new<str>()
+    let copy_keys = Map.new<str, Set<str>>()
+    let roles = Map.new<str, ResolvedRole>()
+    let base_slot_depth = Map.new<str, Map<str, u64>>()
+
+    for m in modules {
+        for cp in m.copies {
+            let ks = Set.new<str>()
+            for e in cp.entries { let _ = ks.insert(e.key.text.clone()) }
+            copy_keys.insert(cp.name.text.clone(), move ks)
+        }
+        for td in m.tokens_decls {
+            for c in td.colors {
+                let _ = color_names.insert(c.name.text.clone())
+                if c.system_name.is_empty() {
+                    color_light.insert(c.name.text.clone(), c.light_hex.text.clone())
+                    color_dark.insert(c.name.text.clone(), c.dark_hex.text.clone())
+                } else {
+                    color_light.insert(c.name.text.clone(), c.system_name.clone())
+                    color_dark.insert(c.name.text.clone(), c.system_name.clone())
+                }
+            }
+            for s in td.spaces { spaces.insert(s.name.text.clone(), s.value) }
+            for rd in td.radii { radii.insert(rd.name.text.clone(), rd.value) }
+            for ic in td.icons { let _ = icon_names.insert(ic.name.text.clone()) }
+            for ht in td.hit_targets {
+                if ht.value < 44 {
+                    fail err(ht.name.span, "E_HIT_TARGET",
+                        "hitTarget '${ht.name.text}' is ${ht.value}pt; minimum iOS touch target is 44pt")
+                }
+                hit_targets.insert(ht.name.text.clone(), ht.value)
+            }
+            for t in td.types {
+                type_size.insert(t.name.text.clone(), t.point_size)
+                type_weight.insert(t.name.text.clone(), t.weight.text.clone())
+                type_rank.insert(t.name.text.clone(), t.rank)
+            }
+            for a in td.types {
+                for b in td.types {
+                    if a.rank > b.rank && a.point_size < b.point_size {
+                        fail err(a.name.span, "E_TYPE_HIERARCHY",
+                            "type '${a.name.text}' (rank ${a.rank}, ${a.point_size}pt) is smaller than '${b.name.text}' (rank ${b.rank}, ${b.point_size}pt)")
+                    }
+                }
+            }
+            for pr in td.pairs {
+                let .Some(fl) = color_light.lookup(pr.fg.text) else {
+                    fail err(pr.fg.span, "E_TOKEN", "unknown colour token '${pr.fg.text}'")
+                }
+                let .Some(bl) = color_light.lookup(pr.bg.text) else {
+                    fail err(pr.bg.span, "E_TOKEN", "unknown colour token '${pr.bg.text}'")
+                }
+                let .Some(fd) = color_dark.lookup(pr.fg.text) else { continue }
+                let .Some(bd) = color_dark.lookup(pr.bg.text) else { continue }
+                if fl.starts_with("system.") || bl.starts_with("system.") { continue }
+                check_wcag_pair(ContrastCheck { fg_name: pr.fg.text.clone(), fg_hex: fl.clone(), bg_name: pr.bg.text.clone(), bg_hex: bl.clone(), mode: "light" }, pr.span)?
+                check_wcag_pair(ContrastCheck { fg_name: pr.fg.text.clone(), fg_hex: fd.clone(), bg_name: pr.bg.text.clone(), bg_hex: bd.clone(), mode: "dark" }, pr.span)?
+            }
+        }
+    }
+
+    check_palettes(modules)?
+
+    for m in modules {
+        for r in m.roles {
+            let .Some(pt) = type_size.lookup(r.type_token.text) else {
+                fail err(r.type_token.span, "E_TOKEN", "role '${r.name.text}' references unknown type '${r.type_token.text}'")
+            }
+            let .Some(rk) = type_rank.lookup(r.type_token.text) else {
+                fail err(r.type_token.span, "E_TOKEN", "unknown type rank for '${r.type_token.text}'")
+            }
+            let color_name = ""
+            let fl = ""
+            let fd = ""
+            if r.color_token is .Some(ct) {
+                let .Some(cl) = color_light.lookup(ct.text) else {
+                    fail err(ct.span, "E_TOKEN", "role '${r.name.text}' references unknown colour '${ct.text}'")
+                }
+                let .Some(cd) = color_dark.lookup(ct.text) else {
+                    fail err(ct.span, "E_TOKEN", "unknown dark colour '${ct.text}'")
+                }
+                color_name = ct.text.clone()
+                fl = cl.clone()
+                fd = cd.clone()
+            }
+            let fill_name = ""
+            if r.fill_token is .Some(ft) {
+                let .Some(bl) = color_light.lookup(ft.text) else {
+                    fail err(ft.span, "E_TOKEN", "role '${r.name.text}' references unknown fill '${ft.text}'")
+                }
+                let .Some(bd) = color_dark.lookup(ft.text) else {
+                    fail err(ft.span, "E_TOKEN", "unknown dark fill '${ft.text}'")
+                }
+                if !fl.is_empty() && !fl.starts_with("system.") && !bl.starts_with("system.") {
+                    let tw = type_weight.lookup(r.type_token.text) ?? "regular"
+                    let min_ratio = if is_wcag_large_text(pt, tw) { 3.0 } else { 4.5 }
+                    check_wcag_min(ContrastCheck { fg_name: color_name.clone(), fg_hex: fl.clone(), bg_name: ft.text.clone(), bg_hex: bl.clone(), mode: "light" }, min_ratio, ft.span)?
+                    check_wcag_min(ContrastCheck { fg_name: color_name.clone(), fg_hex: fd.clone(), bg_name: ft.text.clone(), bg_hex: bd.clone(), mode: "dark" }, min_ratio, ft.span)?
+                }
+                fill_name = ft.text.clone()
+            }
+            if r.border_token is .Some(bt) {
+                if !color_light.contains(bt.text) {
+                    fail err(bt.span, "E_TOKEN", "role '${r.name.text}' references unknown border colour '${bt.text}'")
+                }
+            }
+            if r.radius_token is .Some(rt) {
+                if !radii.contains(rt.text) {
+                    fail err(rt.span, "E_TOKEN", "role '${r.name.text}' references unknown radius '${rt.text}'")
+                }
+            }
+            if r.pad_h_token is .Some(ph) {
+                if !spaces.contains(ph.text) {
+                    fail err(ph.span, "E_TOKEN", "role '${r.name.text}' references unknown padH space '${ph.text}'")
+                }
+            }
+            if r.pad_v_token is .Some(pv) {
+                if !spaces.contains(pv.text) {
+                    fail err(pv.span, "E_TOKEN", "role '${r.name.text}' references unknown padV space '${pv.text}'")
+                }
+            }
+            let min_hit = 0u64
+            if r.min_hit_token is .Some(ht) {
+                let .Some(v) = hit_targets.lookup(ht.text) else {
+                    fail err(ht.span, "E_TOKEN", "role '${r.name.text}' references unknown hitTarget '${ht.text}'")
+                }
+                min_hit = v
+            }
+            let qname = "${m.name.text}.${r.name.text}"
+            roles.insert(qname.clone(), ResolvedRole {
+                qualified_name: qname, short_name: r.name.text.clone(), type_token: r.type_token.text.clone(),
+                type_rank: rk, point_size: pt, color_token: move color_name,
+                fill_token: move fill_name, min_hit_pt: min_hit,
+                full_width: r.full_width, button_style: r.button_style.clone(),
+            })
+        }
+    }
+
+    let env = TokenCheckEnv {
+        colors: move color_names,
+        spaces: spaces.clone(),
+        radii: radii.clone(),
+        hit_targets: hit_targets.clone(),
+        icons: move icon_names,
+        copy_keys: move copy_keys,
+    }
+
+    for m in modules {
+        for c in m.components {
+            check_view_design(c.body, m, idx, env)?
+            let qname = "${m.name.text}.${c.name.text}"
+            let allowed_slots = Set.new<str>()
+            for req in c.required_slots { let _ = allowed_slots.insert(req.text.clone()) }
+            check_declared_slots(c.body, allowed_slots, c.name.text)?
+            let depths = Map.new<str, u64>()
+            collect_unconditional_slots(c.body, 0, mut depths)
+            for req in c.required_slots {
+                if !depths.contains(req.text) {
+                    fail err(req.span, "E_MISSING_SLOT",
+                        "component '${c.name.text}' declares required slot '${req.text}' but does not place it unconditionally")
+                }
+            }
+            base_slot_depth.insert(move qname, move depths)
+        }
+    }
+
+    for m in modules {
+        for v in m.variants {
+            if v.is_flow_variant {
+                let .Some(qflow) = resolve_visible_symbol(idx, m, v.target_name.text, "flow", v.target_name.span)? else { continue }
+                let .Some(req_states) = idx.flow_states.lookup(qflow) else { continue }
+                let seen = Set.new<str>()
+                for fv in v.flow_views {
+                    check_view_design(fv.body, m, idx, env)?
+                    let _ = seen.insert(fv.state_name.text.clone())
+                }
+                for st in req_states {
+                    if !seen.contains(st) {
+                        fail err(v.name.span, "E_MISSING_VARIANT_STATE",
+                            "flow variant '${v.name.text}' of '${v.target_name.text}' omits state '$st'")
+                    }
+                }
+                continue
+            }
+
+            check_view_design(v.body, m, idx, env)?
+            let .Some(qtarget) = resolve_visible_symbol(idx, m, v.target_name.text, "component", v.target_name.span)? else { continue }
+            let .Some(req_slots) = idx.component_slots.lookup(qtarget) else { continue }
+            let allowed_slots = Set.new<str>()
+            for sname in req_slots { let _ = allowed_slots.insert(sname.clone()) }
+            check_declared_slots(v.body, allowed_slots, v.name.text)?
+            let vdepths = Map.new<str, u64>()
+            collect_unconditional_slots(v.body, 0, mut vdepths)
+            let allowed_demote = Set.new<str>()
+            for d in v.demoted_slots { let _ = allowed_demote.insert(d.text.clone()) }
+
+            for sname in req_slots {
+                let .Some(vd) = vdepths.lookup(sname) else {
+                    fail err(v.name.span, "E_DROPPED_SLOT",
+                        "variant '${v.name.text}' of '${v.target_name.text}' drops required slot '$sname'")
+                }
+                if base_slot_depth.lookup(qtarget) is .Some(bmap) {
+                    if bmap.lookup(sname) is .Some(bd) {
+                        if vd > bd && !allowed_demote.contains(sname) {
+                            fail err(v.name.span, "E_DEMOTED_SLOT",
+                                "variant '${v.name.text}' buries required slot '$sname' inside a Menu; declare 'demote $sname to menu' if intentional")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for m in modules {
+        for f in m.flows {
+            for vw in f.views {
+                check_view_design(vw.body, m, idx, env)?
+            }
+        }
+    }
+
+    DesignTable {
+        color_light: move color_light, color_dark: move color_dark,
+        type_size: move type_size, type_rank: move type_rank,
+        spaces: move spaces, radii: move radii,
+        hit_targets: move hit_targets, roles: move roles,
+        base_slot_menu_depth: move base_slot_depth,
+    }
+}
+
+fn collect_unconditional_slots(node: ViewNode, menu_depth: u64, mut out: Map<str, u64>) {
+    if node.kind == "when" || node.kind == "unless" { return }
+    let next_depth = if node.kind == "view" && (node.name.text == "Menu" || node.name.text == "ContextMenu") {
+        menu_depth + 1
+    } else {
+        menu_depth
+    }
+    if node.kind == "slot" {
+        if out.lookup(node.slot_name) is .Some(prev) {
+            if next_depth < prev { out.insert(node.slot_name.clone(), next_depth) }
+        } else {
+            out.insert(node.slot_name.clone(), next_depth)
+        }
+    }
+    for md in node.mods {
+        let md_depth = if md.name.text == "contextMenu" { next_depth + 1 } else { next_depth }
+        for mc in md.children { collect_unconditional_slots(mc, md_depth, mut out) }
+    }
+    for ch in node.children {
+        collect_unconditional_slots(ch, next_depth, mut out)
+    }
+    for cl in node.extra_closures {
+        for ch in cl.children { collect_unconditional_slots(ch, next_depth, mut out) }
+    }
+}

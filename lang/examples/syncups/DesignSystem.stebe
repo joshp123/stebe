@@ -1,0 +1,127 @@
+module DesignSystem;
+import SchemaAndWorld;
+
+export tokens {
+    color ground system.groupedBackground;
+    color card system.secondaryGroupedBackground;
+    color ink system.primary;
+    color muted system.secondary;
+    color accent system.tint;
+    color editTint system.blue;
+    color dangerRed system.red;
+
+    type navTitle .largeTitle bold rank 5;
+    type speakerMic .largeTitle rank 5;
+    type speakerName .title rank 4;
+    type cardHead .headline rank 3;
+    type bodyRow .body rank 2;
+    type timerDigit .body semibold rank 2;
+    type metaCap .caption rank 1;
+
+    space xs 4;
+    space tight 8;
+    space gutter 12;
+    space standard 16;
+    space section 22;
+
+    radius badge 4;
+    radius progressTrack 10;
+    radius card 16;
+
+    hitTarget tap 44;
+
+    icon add "plus";
+    icon edit "pencil";
+    icon attendees "person.3";
+    icon clock "clock";
+    icon timer "timer";
+    icon palette "paintpalette";
+    icon calendar "calendar";
+    icon person "person";
+    icon elapsed "hourglass.bottomhalf.fill";
+    icon remaining "hourglass.tophalf.fill";
+    icon forward "forward.fill";
+    icon mic "mic.fill";
+    icon errorOctagon "exclamationmark.octagon";
+}
+
+export palette SyncUpPalette for SyncUpTheme {
+    default case unspecified fill #EE80D1 ink #000000 label "Bubblegum";
+    case appIndigo fill #360071 ink #FFFFFF label "Indigo";
+    case appMagenta fill #A51377 ink #FFFFFF label "Magenta";
+    case appOrange fill #FF8B42 ink #000000 label "Orange";
+    case appPurple fill #914BF2 ink #FFFFFF label "Purple";
+    case appTeal fill #228F9E ink #000000 label "Teal";
+    case appYellow fill #FFDF4D ink #000000 label "Yellow";
+    case bubblegum fill #EE80D1 ink #000000 label "Bubblegum";
+    case buttercup fill #FFF196 ink #000000 label "Buttercup";
+    case lavender fill #CFCFFF ink #000000 label "Lavender";
+    case navy fill #001441 ink #FFFFFF label "Navy";
+    case oxblood fill #4A070B ink #FFFFFF label "Oxblood";
+    case periwinkle fill #8682FF ink #000000 label "Periwinkle";
+    case poppy fill #FF5E5E ink #000000 label "Poppy";
+    case seafoam fill #CBEAE5 ink #000000 label "Seafoam";
+    case sky fill #6E92FF ink #000000 label "Sky";
+    case tan fill #C29B7E ink #000000 label "Tan";
+}
+
+export role cardHeadline {
+    type: cardHead;
+    align: leading;
+}
+
+export role cardIconButton {
+    type: cardHead;
+    minHit: tap;
+    align: center;
+}
+
+export role cardMeta {
+    type: metaCap;
+    align: leading;
+    tabular: true;
+}
+
+export role sectionHeading {
+    type: cardHead;
+    color: ink;
+    align: leading;
+}
+
+export role rowLabel {
+    type: bodyRow;
+    align: leading;
+}
+
+export role rowSecondary {
+    type: bodyRow;
+    color: muted;
+    align: trailing;
+}
+
+export role primaryLink {
+    type: cardHead;
+    color: accent;
+    align: leading;
+}
+
+export role timerLabel {
+    type: metaCap;
+    align: leading;
+}
+
+export role timerValue {
+    type: timerDigit;
+    align: leading;
+    tabular: true;
+}
+
+export role speakerTitle {
+    type: speakerName;
+    align: center;
+}
+
+export role speakerMicIcon {
+    type: speakerMic;
+    align: center;
+}

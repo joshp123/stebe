@@ -1,0 +1,340 @@
+namespace stebe
+
+pub fn format_text_map(modules: Vec<StebeModule>, idx: SymbolIndex, design: DesignTable, variant: str) -> str {
+    let out = "STEBE COMPILED MAP (variant=$variant, modules=${modules.len()})\n\n"
+    let wired = extract_wired_controls(modules)
+    let editors = extract_data_editor_bindings(modules, wired)
+
+    out.push("PROTO DATA CONTRACTS & SAMPLES\n")
+    let any_proto = false
+    for m in modules {
+        for pf in m.proto_files {
+            any_proto = true
+            let mnames = Vec.new<str>()
+            for msg in pf.messages { mnames.push(msg.name.clone()) }
+            out.push("  - ${pf.rel_path} (package ${pf.package_name}) messages=[${std.text.join(mnames, ", ")}]\n")
+        }
+        for sf in m.sample_files {
+            any_proto = true
+            out.push("  - sample ${sf.name}: ${sf.message} from ${sf.path}\n")
+            for sum in sf.summaries {
+                out.push("      ${sum.entity_type} (${sum.entity_ids.len()}): [${std.text.join(sum.entity_ids, ", ")}]\n")
+            }
+        }
+    }
+    if !any_proto { out.push("  (none; legacy schema/world mode)\n") }
+
+    out.push("\nDATA TYPES & SHARED EDITORS\n")
+    if editors.is_empty() {
+        out.push("  (no data-bound sheets)\n")
+    } else {
+        for ed in editors {
+            out.push("  - ${ed.data_type} -> ${ed.sheet_qname} (param ${ed.param_name})\n")
+            for site in ed.entry_sites { out.push("      opened from: $site\n") }
+        }
+    }
+
+    out.push("\nMODULES\n")
+    for m in modules {
+        let imps = Vec.new<str>()
+        for i in m.imports { imps.push(i.text.clone()) }
+        let is_ui = !m.components.is_empty() || !m.flows.is_empty() || !m.apps.is_empty() || !m.variants.is_empty()
+        let limit = if is_ui { max_module_lines() } else { 300u64 }
+        out.push("  - ${m.name.text} (${m.line_count}/$limit lines) imports=[${std.text.join(imps, ", ")}]\n")
+    }
+
+    out.push("\nCOMPONENTS, SHEETS & REQUIRED SLOTS\n")
+    for m in modules {
+        for c in m.components {
+            let slots = Vec.new<str>()
+            for s in c.required_slots { slots.push(s.text.clone()) }
+            let vis = if c.exported { "export" } else { "priv" }
+            let kind = if c.is_sheet { "sheet" } else { "component" }
+            let cq = "${m.name.text}.${c.name.text}"
+            out.push("  - $cq [$vis $kind] slots=[${std.text.join(slots, ", ")}]\n")
+            for wc in wired {
+                if wc.flow_qname != cq { continue }
+                let arg_s = if wc.action_arg.is_empty() { "" } else { "(${wc.action_arg})" }
+                out.push("      wired [${wc.from_state}] ${wc.control_kind} ${wc.label_expr} -> ${wc.target_kind} ${wc.target_name} via ${wc.action_name}$arg_s\n")
+            }
+        }
+    }
+
+    out.push("\nFLOWS & FINITE STATES\n")
+    for m in modules {
+        for f in m.flows {
+            let st = Vec.new<str>()
+            for s in f.states {
+                if s.param_ty.is_empty() { st.push(s.name.text.clone()) }
+                else { st.push("${s.name.text}(${s.param_ty})") }
+            }
+            out.push("  - ${m.name.text}.${f.name.text} states=[${std.text.join(st, " -> ")}]\n")
+            for act in f.actions {
+                let fr = Vec.new<str>()
+                for s in act.from_states { fr.push(s.text.clone()) }
+                let ev_tag = if act.is_event { " [UNVERIFIED EXTERNAL EVENT]" } else { "" }
+                if act.present_alert is .Some(al) {
+                    let lbl = if act.is_event { "event" } else { "alert" }
+                    out.push("      $lbl ${act.name.text}$ev_tag: [${std.text.join(fr, ",")}] -> alert ${al.text}\n")
+                } else if act.present_sheet is .Some(sh) {
+                    let lbl = if act.is_event { "event" } else { "present" }
+                    out.push("      $lbl ${act.name.text}$ev_tag: [${std.text.join(fr, ",")}] -> sheet ${sh.text}\n")
+                } else {
+                    let lbl = if act.is_event { "event" } else { "action" }
+                    out.push("      $lbl ${act.name.text}$ev_tag: [${std.text.join(fr, ",")}] -> ${act.target_state.text}\n")
+                }
+            }
+            for req in f.requests {
+                let fr = Vec.new<str>()
+                for s in req.from_states { fr.push(s.text.clone()) }
+                let arms = Vec.new<str>()
+                for arm in req.arms { arms.push(".${arm.case_name.text}=>${arm.target_state.text}") }
+                out.push("      request ${req.name.text}: [${std.text.join(fr, ",")}] -> ${req.pending_state.text} { ${std.text.join(arms, ", ")} }\n")
+            }
+            let fq = "${m.name.text}.${f.name.text}"
+            for wc in wired {
+                if wc.flow_qname != fq { continue }
+                let arg_s = if wc.action_arg.is_empty() { "" } else { "(${wc.action_arg})" }
+                out.push("      wired [${wc.from_state}] ${wc.control_kind} ${wc.label_expr} -> ${wc.target_kind} ${wc.target_name} via ${wc.action_name}$arg_s\n")
+            }
+        }
+    }
+
+    out.push("\nUNVERIFIED EXTERNAL EVENTS (NO UI TRIGGER)\n")
+    let any_event = false
+    for m in modules {
+        for f in m.flows {
+            for act in f.actions {
+                if !act.is_event { continue }
+                any_event = true
+                let fr = Vec.new<str>()
+                for s in act.from_states { fr.push(s.text.clone()) }
+                out.push("  - ${m.name.text}.${f.name.text}.${act.name.text} from [${std.text.join(fr, ",")}] (external event; not triggered by a UI control)\n")
+            }
+        }
+    }
+    if !any_event { out.push("  (none)\n") }
+
+    out.push("\nPALETTES & SERVICES\n")
+    let any_ps = false
+    for m in modules {
+        for pal in m.palettes {
+            any_ps = true
+            out.push("  - palette ${m.name.text}.${pal.name.text} for ${pal.enum_name.text} (${pal.cases.len()} cases)\n")
+        }
+        for svc in m.services {
+            any_ps = true
+            out.push("  - service ${m.name.text}.${svc.name.text} (${svc.methods.len()} methods)\n")
+        }
+    }
+    if !any_ps { out.push("  (none)\n") }
+
+    out.push("\nVISUAL ROLES\n")
+    for rk in design.roles.keys_view() {
+        let .Some(rr) = design.roles.lookup(rk) else { continue }
+        out.push("  - ${rr.qualified_name}: type=${rr.type_token}(rank ${rr.type_rank}, ${rr.point_size}pt) color=${rr.color_token} fill=${rr.fill_token} minHit=${rr.min_hit_pt}pt\n")
+    }
+
+    let _ = idx
+    move out
+}
+
+priv fn last_segment(s: str) -> str {
+    let last_dot = 0u64
+    let found = false
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == 46 { last_dot = i; found = true }
+        i += 1
+    }
+    if found && last_dot + 1 < s.len() { return s[last_dot + 1..s.len()].clone() }
+    s.clone()
+}
+
+pub fn format_impact(modules: Vec<StebeModule>, idx: SymbolIndex, symbol: str) -> str {
+    let callers = Vec.new<str>()
+    let matched_any = false
+    let short_sym = last_segment(symbol)
+    let wired = extract_wired_controls(modules)
+
+    for m in modules {
+        for pf in m.proto_files {
+            for msg in pf.messages {
+                if msg.name == symbol || "${m.name.text}.${msg.name}" == symbol { matched_any = true }
+            }
+        }
+        for pal in m.palettes {
+            if pal.name.text == symbol || "${m.name.text}.${pal.name.text}" == symbol { matched_any = true }
+        }
+        for svc in m.services {
+            if svc.name.text == symbol || "${m.name.text}.${svc.name.text}" == symbol { matched_any = true }
+        }
+        for r in m.roles {
+            if r.name.text == symbol || "${m.name.text}.${r.name.text}" == symbol { matched_any = true }
+        }
+        for c in m.components {
+            let q = "${m.name.text}.${c.name.text}"
+            if c.name.text == symbol || q == symbol { matched_any = true }
+            let uc = Set.new<str>()
+            let ur = Set.new<str>()
+            collect_view_refs(c.body, m, idx, mut uc, mut ur)
+            let hit = false
+            for cc in uc.items_view() {
+                if cc == symbol || cc.ends_with(".$short_sym") { hit = true }
+            }
+            for rr in ur.items_view() {
+                if rr == symbol || rr.ends_with(".$short_sym") { hit = true }
+            }
+            for p in c.params {
+                if p.ty == symbol || p.ty == "[$symbol]" || p.ty == short_sym || p.ty == "[$short_sym]" { hit = true }
+            }
+            let kind = if c.is_sheet { "sheet" } else { "component" }
+            if hit && c.name.text != short_sym { callers.push("$kind $q (${m.file_path}:${c.name.span.line})") }
+        }
+        for f in m.flows {
+            let q = "${m.name.text}.${f.name.text}"
+            if f.name.text == symbol || q == symbol { matched_any = true }
+            let uc = Set.new<str>()
+            let ur = Set.new<str>()
+            for vw in f.views { collect_view_refs(vw.body, m, idx, mut uc, mut ur) }
+            let hit = false
+            for cc in uc.items_view() {
+                if cc == symbol || cc.ends_with(".$short_sym") { hit = true }
+            }
+            for rr in ur.items_view() {
+                if rr == symbol || rr.ends_with(".$short_sym") { hit = true }
+            }
+            for act in f.actions {
+                if act.name.text == symbol || "$q.${act.name.text}" == symbol {
+                    matched_any = true
+                }
+                if act.present_sheet is .Some(sh) {
+                    if sh.text == symbol || sh.text == short_sym || "${m.name.text}.${sh.text}" == symbol { hit = true }
+                }
+                if act.present_alert is .Some(al) {
+                    if al.text == symbol || al.text == short_sym || "$q.${al.text}" == symbol { hit = true }
+                }
+            }
+            for req in f.requests {
+                if req.name.text == symbol || "$q.${req.name.text}" == symbol {
+                    matched_any = true
+                }
+            }
+            for al in f.alerts {
+                if al.name.text == symbol || "$q.${al.name.text}" == symbol { matched_any = true }
+            }
+            if hit { callers.push("flow $q (${m.file_path}:${f.name.span.line})") }
+        }
+    }
+    for wc in wired {
+        let act_q = "${wc.flow_qname}.${wc.action_name}"
+        if wc.target_name == symbol || wc.target_name == short_sym
+            || wc.action_name == symbol || act_q == symbol
+        {
+            callers.push("control ${wc.flow_qname}.${wc.from_state} [${wc.control_kind} ${wc.label_expr} -> ${wc.target_kind} ${wc.target_name}]")
+        }
+    }
+    for ed in extract_data_editor_bindings(modules, wired) {
+        if ed.data_type == symbol || ed.data_type == short_sym {
+            callers.push("editor ${ed.sheet_qname} (edits ${ed.data_type})")
+            for site in ed.entry_sites { callers.push("entry $site") }
+        }
+    }
+
+    if !matched_any { return "" }
+    let out = "IMPACT $symbol (${callers.len()} direct callers)\n"
+    for c in callers { out.push("  - $c\n") }
+    move out
+}
+
+// Structural regression diff between two compiled module sets: returns (report, has_regressions).
+pub fn compare_projects(
+    before_mods: Vec<StebeModule>,
+    before_design: DesignTable,
+    after_mods: Vec<StebeModule>,
+    after_design: DesignTable,
+) -> (str, bool) {
+    let report = ""
+    let regressed = false
+
+    let after_comp_slots = Map.new<str, Set<str>>()
+    for m in after_mods {
+        for c in m.components {
+            let ss = Set.new<str>()
+            for s in c.required_slots { let _ = ss.insert(s.text.clone()) }
+            after_comp_slots.insert("${m.name.text}.${c.name.text}", move ss)
+        }
+    }
+    for m in before_mods {
+        for c in m.components {
+            let q = "${m.name.text}.${c.name.text}"
+            let .Some(aslots) = after_comp_slots.lookup(q) else {
+                report.push("- removed component $q\n")
+                regressed = true
+                continue
+            }
+            for s in c.required_slots {
+                if !aslots.contains(s.text) {
+                    report.push("- dropped required slot '${s.text}' from component $q\n")
+                    regressed = true
+                }
+            }
+        }
+    }
+
+    let after_flow_states = Map.new<str, Set<str>>()
+    for m in after_mods {
+        for f in m.flows {
+            let ss = Set.new<str>()
+            for s in f.states { let _ = ss.insert(s.name.text.clone()) }
+            after_flow_states.insert("${m.name.text}.${f.name.text}", move ss)
+        }
+    }
+    for m in before_mods {
+        for f in m.flows {
+            let q = "${m.name.text}.${f.name.text}"
+            let .Some(astates) = after_flow_states.lookup(q) else {
+                report.push("- removed flow $q\n")
+                regressed = true
+                continue
+            }
+            for s in f.states {
+                if !astates.contains(s.name.text) {
+                    report.push("- removed state '${s.name.text}' from flow $q\n")
+                    regressed = true
+                }
+            }
+        }
+    }
+
+    for rk in before_design.roles.keys_view() {
+        let .Some(br) = before_design.roles.lookup(rk) else { continue }
+        let .Some(ar) = after_design.roles.lookup(rk) else {
+            report.push("- removed visual role $rk\n")
+            regressed = true
+            continue
+        }
+        if ar.type_rank < br.type_rank || ar.point_size < br.point_size {
+            report.push("~ weakened visual role $rk (${br.point_size}pt rank ${br.type_rank} -> ${ar.point_size}pt rank ${ar.type_rank})\n")
+            regressed = true
+        }
+    }
+
+    let after_wired = Set.new<str>()
+    for wc in extract_wired_controls(after_mods) {
+        let _ = after_wired.insert("${wc.flow_qname}.${wc.from_state}|${wc.control_kind}|${wc.label_expr}|${wc.action_name}|${wc.action_arg}|${wc.target_kind}|${wc.target_name}")
+    }
+    for wc in extract_wired_controls(before_mods) {
+        let key = "${wc.flow_qname}.${wc.from_state}|${wc.control_kind}|${wc.label_expr}|${wc.action_name}|${wc.action_arg}|${wc.target_kind}|${wc.target_name}"
+        if !after_wired.contains(key) {
+            let arg_s = if wc.action_arg.is_empty() { "" } else { "(${wc.action_arg})" }
+            report.push("- changed/removed wired control ${wc.flow_qname}.${wc.from_state}: ${wc.control_kind} ${wc.label_expr} -> ${wc.target_kind} ${wc.target_name} via ${wc.action_name}$arg_s\n")
+            regressed = true
+        }
+    }
+
+    if report.is_empty() {
+        report.push("No structural regressions detected across modules, slots, flows, or visual roles.\n")
+    }
+    (move report, regressed)
+}

@@ -1,0 +1,344 @@
+namespace stebe
+
+pub fn check_flows_and_apps(modules: Vec<StebeModule>, idx: SymbolIndex, mut errors: Vec<Problem>) {
+    for m in modules {
+        for f in m.flows {
+            try { check_single_flow(f, m, idx)? } catch { Problem { at, code, message, fix } => errors.push(Problem { at, code, message, fix }) }
+        }
+        for a in m.apps {
+            try { check_single_app(a, m, modules, idx)? } catch { Problem { at, code, message, fix } => errors.push(Problem { at, code, message, fix }) }
+        }
+    }
+}
+
+priv fn check_single_flow(f: FlowDecl, m: StebeModule, idx: SymbolIndex) fails { Problem } {
+    if f.states.is_empty() {
+        fail err(f.name.span, "E_FLOW", "flow '${f.name.text}' must declare at least one state")
+    }
+    let state_payloads = Map.new<str, str>()
+    let route_set = Set.new<str>()
+    let has_root_state = false
+    for s in f.states {
+        if state_payloads.contains(s.name.text) {
+            fail err(s.name.span, "E_DUP_STATE", "duplicate state '${s.name.text}' in flow '${f.name.text}'")
+        }
+        if !s.sample_expr.is_empty() && s.param_ty.is_empty() {
+            fail err(s.name.span, "E_SAMPLE_UNUSED",
+                "sample expression on '${s.name.text}' in flow '${f.name.text}' is only valid on a parameterized state or route")
+        }
+        state_payloads.insert(s.name.text.clone(), s.param_ty.clone())
+        if s.is_route { let _ = route_set.insert(s.name.text.clone()) }
+        else { has_root_state = true }
+    }
+    if !has_root_state {
+        fail err(f.name.span, "E_FLOW", "flow '${f.name.text}' must declare at least one root 'state' alongside its routes")
+    }
+
+    let alert_set = Set.new<str>()
+    for al in f.alerts {
+        if !alert_set.insert(al.name.text.clone()) {
+            fail err(al.name.span, "E_DUP_ALERT", "duplicate alert '${al.name.text}' in flow '${f.name.text}'")
+        }
+        if !al.sample_expr.is_empty() && al.param_ty.is_empty() {
+            fail err(al.name.span, "E_SAMPLE_UNUSED",
+                "sample expression on alert '${al.name.text}' in flow '${f.name.text}' is only valid when parameterized")
+        }
+    }
+
+    let effect_params = Set.new<str>()
+    let flow_param_roots = Set.new<str>()
+    for p in f.params {
+        let _ = flow_param_roots.insert(p.name.text.clone())
+        if p.is_effect { let _ = effect_params.insert(p.name.text.clone()) }
+    }
+
+    let action_from = Map.new<str, Set<str>>()
+    let adj = Map.new<str, Vec<str>>()
+    for s in f.states { adj.insert(s.name.text.clone(), Vec.new<str>()) }
+
+    for al in f.alerts {
+        for btn in al.buttons {
+            if !btn.emit_effect.is_empty() {
+                let root = emit_root_ident(btn.emit_effect)
+                if !flow_param_roots.contains(root) {
+                    fail err(btn.span, "E_UNKNOWN_ACTION", "alert '${al.name.text}' emits unknown target '${btn.emit_effect}'")
+                }
+            }
+            if !btn.target_state.is_empty() {
+                let .Some(want_payload) = state_payloads.lookup(btn.target_state) else {
+                    fail err(btn.span, "E_STATE", "alert '${al.name.text}' targets unknown state '${btn.target_state}'")
+                }
+                if !want_payload.is_empty() {
+                    fail err(btn.span, "E_STATE_PAYLOAD",
+                        "alert '${al.name.text}' cannot transition to parameterized state '${btn.target_state}($want_payload)' without a payload")
+                }
+            }
+        }
+    }
+
+    for act in f.actions {
+        if action_from.contains(act.name.text) {
+            fail err(act.name.span, "E_DUP_ACTION", "duplicate action '${act.name.text}' in flow '${f.name.text}'")
+        }
+        if !act.sample_expr.is_empty() && act.param_ty.is_empty() {
+            fail err(act.name.span, "E_SAMPLE_UNUSED",
+                "sample expression on action '${act.name.text}' in flow '${f.name.text}' is only valid when parameterized")
+        }
+        if !act.emit_effect.is_empty() && !flow_param_roots.contains(emit_root_ident(act.emit_effect)) {
+            fail err(act.name.span, "E_UNKNOWN_ACTION", "action '${act.name.text}' emits unknown target '${act.emit_effect}'")
+        }
+        if act.present_alert is .Some(al_tok) {
+            if !alert_set.contains(al_tok.text) {
+                fail err(al_tok.span, "E_ALERT_REF", "action '${act.name.text}' presents unknown alert '${al_tok.text}'")
+            }
+        } else if act.present_sheet is .Some(sh_tok) {
+            let rs = resolve_visible_symbol(idx, m, sh_tok.text, "sheet", sh_tok.span)?
+            let rf = resolve_visible_symbol(idx, m, sh_tok.text, "flow", sh_tok.span)?
+            if rs.is_none() && rf.is_none() {
+                fail err(sh_tok.span, "E_SHEET_REF",
+                    "action '${act.name.text}' presents unknown sheet or flow '${sh_tok.text}'")
+            }
+        } else if act.nav_op == "pop" || act.nav_op == "popToRoot" {
+            if route_set.is_empty() {
+                fail err(act.name.span, "E_STATE", "action '${act.name.text}' uses '${act.nav_op}' in flow '${f.name.text}' which declares no 'route' destinations")
+            }
+        } else if act.nav_op == "push" {
+            let .Some(want_payload) = state_payloads.lookup(act.target_state.text) else {
+                fail err(act.target_state.span, "E_STATE", "action '${act.name.text}' pushes unknown route '${act.target_state.text}'")
+            }
+            if !route_set.contains(act.target_state.text) {
+                fail err(act.target_state.span, "E_STATE", "action '${act.name.text}' pushes '${act.target_state.text}', which is a root state (declare 'route ${act.target_state.text}')")
+            }
+            if !want_payload.is_empty() && act.target_arg.is_empty() {
+                fail err(act.target_state.span, "E_STATE_PAYLOAD",
+                    "route '${act.target_state.text}' requires a '$want_payload' payload argument in 'push ${act.target_state.text}(...)'")
+            }
+        } else {
+            let .Some(want_payload) = state_payloads.lookup(act.target_state.text) else {
+                fail err(act.target_state.span, "E_STATE", "action '${act.name.text}' targets unknown state '${act.target_state.text}'")
+            }
+            if route_set.contains(act.target_state.text) {
+                fail err(act.target_state.span, "E_STATE", "action '${act.name.text}' uses 'become' on route '${act.target_state.text}'; use 'push ${act.target_state.text}'")
+            }
+            if !want_payload.is_empty() && act.target_arg.is_empty() {
+                fail err(act.target_state.span, "E_STATE_PAYLOAD",
+                    "state '${act.target_state.text}' requires a '$want_payload' payload argument in 'become ${act.target_state.text}(...)'")
+            }
+            if want_payload.is_empty() && !act.param_ty.is_empty() && act.emit_effect.is_empty() {
+                fail err(act.name.span, "E_ACTION_ARG",
+                    "action '${act.name.text}' declares unused parameter '${act.param_name}: ${act.param_ty}'; target state '${act.target_state.text}' carries no payload")
+            }
+        }
+        let froms = Set.new<str>()
+        for fs in act.from_states {
+            if !state_payloads.contains(fs.text) {
+                fail err(fs.span, "E_STATE", "action '${act.name.text}' references unknown state '${fs.text}'")
+            }
+            let _ = froms.insert(fs.text.clone())
+            if act.present_sheet.is_none() && act.present_alert.is_none() && act.nav_op != "pop" && act.nav_op != "popToRoot" {
+                if adj.lookup(fs.text) is .Some(list) {
+                    list.push(act.target_state.text.clone())
+                    adj.insert(fs.text.clone(), move list)
+                }
+            }
+            if act.present_alert is .Some(al_tok) {
+                for al in f.alerts {
+                    if al.name.text != al_tok.text { continue }
+                    for btn in al.buttons {
+                        if !btn.target_state.is_empty() {
+                            if adj.lookup(fs.text) is .Some(list) {
+                                list.push(btn.target_state.clone())
+                                adj.insert(fs.text.clone(), move list)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        action_from.insert(act.name.text.clone(), move froms)
+    }
+
+    for req in f.requests {
+        if action_from.contains(req.name.text) {
+            fail err(req.name.span, "E_DUP_ACTION", "duplicate request/action '${req.name.text}' in flow '${f.name.text}'")
+        }
+        if !state_payloads.contains(req.pending_state.text) {
+            fail err(req.pending_state.span, "E_STATE", "request '${req.name.text}' pending state '${req.pending_state.text}' is undeclared")
+        }
+        if req.arms.is_empty() {
+            fail err(req.name.span, "E_REQUEST", "request '${req.name.text}' must handle at least one outcome")
+        }
+        let froms = Set.new<str>()
+        for fs in req.from_states {
+            if !state_payloads.contains(fs.text) {
+                fail err(fs.span, "E_STATE", "request '${req.name.text}' references unknown state '${fs.text}'")
+            }
+            let _ = froms.insert(fs.text.clone())
+            if adj.lookup(fs.text) is .Some(list) {
+                list.push(req.pending_state.text.clone())
+                adj.insert(fs.text.clone(), move list)
+            }
+        }
+        let declared_fails = Set.new<str>()
+        for fc in req.fails_cases {
+            if !declared_fails.insert(fc.text.clone()) {
+                fail err_fix(fc.span, "E_DUP_FAILURE",
+                    "duplicate failure '${fc.text}' in request '${req.name.text}'",
+                    "list each failure case once inside `fails { ... }`")
+            }
+        }
+        let seen_cases = Set.new<str>()
+        let handled_failures = Set.new<str>()
+        for arm in req.arms {
+            if !seen_cases.insert(arm.case_name.text.clone()) {
+                fail err(arm.case_name.span, "E_DUP_CASE", "duplicate outcome '.${arm.case_name.text}' in request '${req.name.text}'")
+            }
+            if arm.is_failure {
+                if !declared_fails.contains(arm.case_name.text) {
+                    fail err_fix(arm.case_name.span, "E_UNREACHABLE_FAILURE",
+                        "failure arm '.${arm.case_name.text}' in request '${req.name.text}' is not declared in 'fails { ... }'",
+                        "add '${arm.case_name.text}' to `fails { ... }` or remove the unreachable failure arm")
+                }
+                let _ = handled_failures.insert(arm.case_name.text.clone())
+            } else if declared_fails.contains(arm.case_name.text) {
+                fail err_fix(arm.case_name.span, "E_UNHANDLED_FAILURE",
+                    "declared failure '.${arm.case_name.text}' in request '${req.name.text}' must be handled with 'on fail .${arm.case_name.text}'",
+                    "change to `on fail .${arm.case_name.text} -> become ${arm.target_state.text};`")
+            }
+            if !state_payloads.contains(arm.target_state.text) {
+                fail err(arm.target_state.span, "E_STATE", "request '${req.name.text}' arm targets unknown state '${arm.target_state.text}'")
+            }
+            if adj.lookup(req.pending_state.text) is .Some(list) {
+                list.push(arm.target_state.text.clone())
+                adj.insert(req.pending_state.text.clone(), move list)
+            }
+        }
+        for fc in req.fails_cases {
+            if !handled_failures.contains(fc.text) {
+                fail err_fix(fc.span, "E_UNHANDLED_FAILURE",
+                    "request '${req.name.text}' declares failure '${fc.text}' which is not handled by any 'on fail' arm",
+                    "add `on fail .${fc.text} -> become <errorState>;` inside request '${req.name.text}'")
+            }
+        }
+        action_from.insert(req.name.text.clone(), move froms)
+    }
+
+    let visited = Set.new<str>()
+    let queue = Vec.new<str>()
+    let initial = f.states[0].name.text.clone()
+    let _ = visited.insert(initial.clone())
+    queue.push(move initial)
+    let qi = 0u64
+    while qi < queue.len() {
+        let cur = queue[qi].clone()
+        qi += 1
+        if adj.lookup(cur) is .Some(nexts) {
+            for nx in nexts {
+                if visited.insert(nx.clone()) { queue.push(nx.clone()) }
+            }
+        }
+    }
+    for s in f.states {
+        if !visited.contains(s.name.text) {
+            fail err(s.name.span, "E_UNREACHABLE_STATE",
+                "state '${s.name.text}' in flow '${f.name.text}' is unreachable from initial state '${f.states[0].name.text}'")
+        }
+    }
+
+    let view_states = Set.new<str>()
+    for v in f.views {
+        if !state_payloads.contains(v.state_name.text) {
+            fail err(v.state_name.span, "E_STATE", "view targets undeclared state '${v.state_name.text}'")
+        }
+        if !view_states.insert(v.state_name.text.clone()) {
+            fail err(v.state_name.span, "E_DUP_VIEW", "duplicate view for state '${v.state_name.text}'")
+        }
+        check_flow_view_actions(v.body, v.state_name.text, f.name.text, action_from, effect_params, m, idx)?
+    }
+    for s in f.states {
+        if !view_states.contains(s.name.text) {
+            fail err(s.name.span, "E_MISSING_VIEW", "state '${s.name.text}' in flow '${f.name.text}' has no matching 'view ${s.name.text}'")
+        }
+    }
+}
+
+priv fn check_flow_view_actions(
+    node: ViewNode,
+    state_name: str,
+    flow_name: str,
+    action_from: Map<str, Set<str>>,
+    effect_params: Set<str>,
+    m: StebeModule,
+    idx: SymbolIndex,
+) fails { Problem } {
+    if node.kind == "view" && node.name.text == "Button" {
+        let found_action = false
+        for a in node.args {
+            if !a.is_action { continue }
+            found_action = true
+            verify_action_target(a.action_target, a.span, state_name, flow_name, action_from, effect_params)?
+        }
+        if !found_action {
+            fail err(node.name.span, "E_DEAD_BUTTON", "Button in '$flow_name.$state_name' must bind a checked action")
+        }
+    } else if node.kind == "peerChoices" {
+        verify_action_target(node.peer_action.text, node.peer_action.span, state_name, flow_name, action_from, effect_params)?
+    } else if node.kind == "view" && node.name.text == "NavigationLink" {
+        for a in node.args {
+            if a.label == "to" {
+                let target = a.root_ident
+                verify_action_target(target, a.span, state_name, flow_name, action_from, effect_params)?
+            }
+        }
+    } else if node.kind == "view" {
+        let _ = resolve_visible_symbol(idx, m, node.name.text, "component", node.name.span)?
+        for a in node.args {
+            if a.is_action {
+                verify_action_target(a.action_target, a.span, state_name, flow_name, action_from, effect_params)?
+            } else if action_from.contains(a.expr) {
+                verify_action_target(a.expr, a.span, state_name, flow_name, action_from, effect_params)?
+            }
+        }
+    }
+    for md in node.mods {
+        for mc in md.children {
+            check_flow_view_actions(mc, state_name, flow_name, action_from, effect_params, m, idx)?
+        }
+    }
+    for ch in node.children {
+        check_flow_view_actions(ch, state_name, flow_name, action_from, effect_params, m, idx)?
+    }
+    for ec in node.else_children {
+        check_flow_view_actions(ec, state_name, flow_name, action_from, effect_params, m, idx)?
+    }
+    for cl in node.extra_closures {
+        for ch in cl.children { check_flow_view_actions(ch, state_name, flow_name, action_from, effect_params, m, idx)? }
+    }
+}
+
+priv fn verify_action_target(
+    target: str,
+    at: SourceSpan,
+    state_name: str,
+    flow_name: str,
+    action_from: Map<str, Set<str>>,
+    effect_params: Set<str>,
+) fails { Problem } {
+    if target == "dismiss" || effect_params.contains(target) { return }
+    let .Some(allowed) = action_from.lookup(target) else {
+        fail err(at, "E_UNKNOWN_ACTION", "unknown action or effect '$target' in flow '$flow_name'")
+    }
+    if !allowed.contains(state_name) {
+        fail err(at, "E_ILLEGAL_ACTION",
+            "action '$target' cannot fire from state '$state_name' in flow '$flow_name'")
+    }
+}
+
+priv fn emit_root_ident(expr: str) -> str {
+    let i = 0u64
+    while i < expr.len() {
+        if expr.byte(i) == 46 { return expr[0..i].clone() }
+        i += 1
+    }
+    expr.clone()
+}

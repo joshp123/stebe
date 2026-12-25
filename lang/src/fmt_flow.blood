@@ -1,0 +1,234 @@
+namespace stebe
+
+// Canonical formatter for Stebe components, variants, flows, actions, and apps.
+
+pub fn fmt_component(mut w: FmtWriter, c: ComponentDecl) {
+    w.flush_comments_to(c.name.span.line, 0)
+    let ex = if c.exported { "export " } else { "" }
+    let kw = if c.is_sheet { "sheet" } else { "component" }
+    let suffix = if c.required_slots.is_empty() { " {" } else { " requires {" }
+    w.out.push(fmt_params_block("${ex}$kw ${c.name.text}", c.params, suffix, 0))
+    w.out.push("\n")
+    if !c.required_slots.is_empty() {
+        for sl in c.required_slots {
+            w.flush_comments_to(sl.span.line, 1)
+            w.out.push("    slot ${sl.text};\n")
+        }
+        w.out.push("} {\n")
+    }
+    for lv in c.locals {
+        w.flush_comments_to(lv.name.span.line, 1)
+        w.out.push("    local ${lv.name.text}: ${lv.ty} = ${lv.init_expr};\n")
+    }
+    if !c.locals.is_empty() { w.out.push("\n") }
+    fmt_view_node(mut w, c.body, 1)
+    w.out.push("}\n")
+}
+
+pub fn fmt_variant(mut w: FmtWriter, v: VariantDecl) {
+    w.flush_comments_to(v.name.span.line, 0)
+    let ex = if v.exported { "export " } else { "" }
+    let hdr = "${ex}variant ${v.name.text} of ${v.target_name.text}"
+    for d in v.demoted_slots { hdr.push(" demote ${d.text} to menu") }
+    w.out.push("$hdr {\n")
+    if v.is_flow_variant {
+        let i = 0u64
+        while i < v.flow_views.len() {
+            let fv = v.flow_views[i]
+            if i > 0 { w.out.push("\n") }
+            w.out.push("    view ${fv.state_name.text} {\n")
+            fmt_view_node(mut w, fv.body, 2)
+            w.out.push("    }\n")
+            i += 1
+        }
+    } else {
+        fmt_view_node(mut w, v.body, 1)
+    }
+    w.out.push("}\n")
+}
+
+pub fn fmt_flow(mut w: FmtWriter, f: FlowDecl) {
+    w.flush_comments_to(f.name.span.line, 0)
+    let ex = if f.exported { "export " } else { "" }
+    let nav = if f.use_nav_stack { " navigation: stack {" } else { " {" }
+    w.out.push(fmt_params_block("${ex}flow ${f.name.text}", f.params, nav, 0))
+    w.out.push("\n")
+    let wrote = false
+    if !f.locals.is_empty() {
+        for lv in f.locals {
+            w.flush_comments_to(lv.name.span.line, 1)
+            w.out.push("    local ${lv.name.text}: ${lv.ty} = ${lv.init_expr};\n")
+        }
+        wrote = true
+    }
+    if !f.states.is_empty() {
+        if wrote { w.out.push("\n") }
+        for st in f.states {
+            w.flush_comments_to(st.name.span.line, 1)
+            let kw = if st.is_route { "route" } else { "state" }
+            let prm = if st.param_name.is_empty() { "" } else { "(${st.param_name}: ${st.param_ty})" }
+            let smp = if st.sample_expr.is_empty() { "" } else { " sample: ${st.sample_expr}" }
+            w.out.push("    $kw ${st.name.text}$prm$smp;\n")
+        }
+        wrote = true
+    }
+    let dialog_names = Set.new<str>()
+    if !f.alerts.is_empty() {
+        if wrote { w.out.push("\n") }
+        for al in f.alerts {
+            if al.is_dialog { let _ = dialog_names.insert(al.name.text.clone()) }
+            w.flush_comments_to(al.name.span.line, 1)
+            let kw = if al.is_dialog { "dialog" } else { "alert" }
+            let prm = if al.param_name.is_empty() { "" } else { "(${al.param_name}: ${al.param_ty})" }
+            let smp = if al.sample_expr.is_empty() { "" } else { " sample: ${al.sample_expr}" }
+            w.out.push("    $kw ${al.name.text}$prm$smp {\n")
+            if !al.title_expr.is_empty() { w.out.push("        title: ${al.title_expr};\n") }
+            if !al.message_expr.is_empty() { w.out.push("        message: ${al.message_expr};\n") }
+            for b in al.buttons {
+                let role_p = if b.role_kind.is_empty() { "" } else { "(${b.role_kind})" }
+                let em_p = if b.emit_effect.is_empty() { "" }
+                    else if b.emit_arg.is_empty() { "emit ${b.emit_effect}, " }
+                    else { "emit ${b.emit_effect}(${b.emit_arg}), " }
+                let dest = if !b.target_state.is_empty() { "become ${b.target_state}" }
+                    else if !b.nav_op.is_empty() { b.nav_op.clone() }
+                    else { "dismiss" }
+                w.out.push("        button ${b.label_expr}$role_p -> $em_p$dest;\n")
+            }
+            w.out.push("    }\n")
+        }
+        wrote = true
+    }
+    if !f.requests.is_empty() || !f.actions.is_empty() {
+        if wrote { w.out.push("\n") }
+        for rq in f.requests {
+            w.flush_comments_to(rq.name.span.line, 1)
+            let prm = if rq.param_name.is_empty() { "" } else { "(${rq.param_name}: ${rq.param_ty})" }
+            let froms = Vec.new<str>()
+            for fs in rq.from_states { froms.push(fs.text.clone()) }
+            let fails_part = ""
+            if !rq.fails_cases.is_empty() {
+                let fcs = Vec.new<str>()
+                for fc in rq.fails_cases { fcs.push(fc.text.clone()) }
+                fails_part = " fails { ${std.text.join(fcs, ", ")} }"
+            }
+            w.out.push("    request ${rq.name.text}$prm from ${std.text.join(froms, ", ")} -> ${rq.pending_state.text}$fails_part {\n")
+            for arm in rq.arms {
+                let fp = if arm.is_failure { "fail " } else { "" }
+                let ap = if arm.param_name.is_empty() { "" } else { "(${arm.param_name}: ${arm.param_ty})" }
+                let ta = if arm.target_arg.is_empty() { "" } else { "(${arm.target_arg})" }
+                w.out.push("        on $fp.${arm.case_name.text}$ap -> become ${arm.target_state.text}$ta;\n")
+            }
+            w.out.push("    }\n")
+        }
+        for act in f.actions { fmt_action(mut w, act, dialog_names) }
+        wrote = true
+    }
+    for vw in f.views {
+        if wrote { w.out.push("\n") }
+        w.flush_comments_to(vw.state_name.span.line, 1)
+        w.out.push("    view ${vw.state_name.text} {\n")
+        fmt_view_node(mut w, vw.body, 2)
+        w.out.push("    }\n")
+        wrote = true
+    }
+    w.out.push("}\n")
+}
+
+priv fn fmt_action(mut w: FmtWriter, act: ActionDecl, dialog_names: Set<str>) {
+    w.flush_comments_to(act.name.span.line, 1)
+    let kw = if act.is_event { "event" } else { "action" }
+    let prm = if act.param_name.is_empty() { "" } else { "(${act.param_name}: ${act.param_ty})" }
+    let froms = Vec.new<str>()
+    for fs in act.from_states { froms.push(fs.text.clone()) }
+    let smp = if act.sample_expr.is_empty() { "" } else { " sample: ${act.sample_expr}" }
+    let hdr = "    $kw ${act.name.text}$prm from ${std.text.join(froms, ", ")}$smp"
+    let em = if act.emit_effect.is_empty() { "" } else { "emit ${act.emit_effect}, " }
+    let body = if act.present_alert is .Some(at) {
+        let akw = if dialog_names.contains(at.text) { "dialog" } else { "alert" }
+        let aa = if act.alert_arg.is_empty() { "" } else { "(${act.alert_arg})" }
+        "${em}present $akw ${at.text}$aa;"
+    } else if act.present_sheet is .Some(sh) {
+        let call = fmt_arg_list("${em}present ${sh.text}", act.present_args, false, 2).0
+        "$call;"
+    } else if act.nav_op == "push" {
+        let ta = if act.target_arg.is_empty() { "" } else { "(${act.target_arg})" }
+        "${em}push ${act.target_state.text}$ta;"
+    } else if !act.nav_op.is_empty() {
+        "${em}${act.nav_op};"
+    } else {
+        let ta = if act.target_arg.is_empty() { "" } else { "(${act.target_arg})" }
+        "${em}become ${act.target_state.text}$ta;"
+    }
+    let single = "$hdr { $body }"
+    if !body.contains("\n") && single.len() <= 120 {
+        w.out.push("$single\n")
+    } else {
+        w.out.push("$hdr {\n        $body\n    }\n")
+    }
+}
+
+pub fn fmt_app(mut w: FmtWriter, a: AppDecl) {
+    w.flush_comments_to(a.name.span.line, 0)
+    w.out.push("app ${a.name.text} {\n")
+    let wrote = false
+    for si in a.swift_imports { w.out.push("    swiftImport ${si.text};\n"); wrote = true }
+    if !a.model_type.text.is_empty() {
+        let needs_p = ""
+        if !a.model_needs.is_empty() {
+            let ns = Vec.new<str>()
+            for n in a.model_needs { ns.push(n.text.clone()) }
+            needs_p = " needs { ${std.text.join(ns, ", ")} }"
+        }
+        w.out.push("    model ${a.model_type.text}$needs_p;\n")
+        wrote = true
+    }
+    if !a.appearance.is_empty() { w.out.push("    appearance ${a.appearance};\n"); wrote = true }
+    if a.root_flow is .Some(rf) {
+        if wrote { w.out.push("\n") }
+        let call = fmt_arg_list("root -> ${rf.text}", a.root_flow_args, false, 1).0
+        w.out.push("    $call;\n")
+        wrote = true
+    }
+    if !a.tabs.is_empty() {
+        if wrote { w.out.push("\n") }
+        for t in a.tabs {
+            let call = fmt_arg_list("tab ${t.name.text}(${t.title_expr}, ${t.icon_expr}) -> ${t.flow_ref.text}", t.flow_args, false, 1).0
+            w.out.push("    $call;\n")
+        }
+        wrote = true
+    }
+    if !a.sheets.is_empty() {
+        if wrote { w.out.push("\n") }
+        for sh in a.sheets {
+            let prm = if sh.param_name.is_empty() { "" } else { "(${sh.param_name}: ${sh.param_ty})" }
+            w.out.push("    sheet ${sh.name.text}$prm -> ${sh.flow_ref.text};\n")
+        }
+        wrote = true
+    }
+    for pb in a.provides {
+        if wrote { w.out.push("\n") }
+        w.out.push("    provide ${pb.env_name.text} {\n")
+        for b in pb.bindings {
+            if b.impl_expr.starts_with("${b.service_name.text}.") {
+                w.out.push("        ${b.impl_expr};\n")
+            } else {
+                w.out.push("        ${b.service_name.text} = ${b.impl_expr};\n")
+            }
+        }
+        w.out.push("    }\n")
+        wrote = true
+    }
+    for j in a.journeys {
+        if wrote { w.out.push("\n") }
+        let from_p = if j.start_tab.text == "root" { "" } else { " from ${j.start_tab.text}" }
+        w.out.push("    journey ${j.name.text}$from_p using ${j.world_name.text} {\n")
+        for st in j.steps {
+            if st.target.is_empty() { w.out.push("        ${st.kind.text};\n") }
+            else if st.value.is_empty() { w.out.push("        ${st.kind.text} ${st.target};\n") }
+            else { w.out.push("        ${st.kind.text} ${st.target}(${st.value});\n") }
+        }
+        w.out.push("    }\n")
+        wrote = true
+    }
+    w.out.push("}\n")
+}

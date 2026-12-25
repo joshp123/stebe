@@ -1,0 +1,48 @@
+namespace stebe
+
+pub struct ContrastCheck {
+    fg_name: str,
+    fg_hex: str,
+    bg_name: str,
+    bg_hex: str,
+    mode: str,
+}
+
+fn hex_nibble(c: u8) -> u8 {
+    if c >= 48 && c <= 57 { c - 48 }
+    else if c >= 97 && c <= 102 { c - 87 }
+    else { c - 55 }
+}
+
+fn srgb_channel(hex6: str, off: u64) -> f64 {
+    let raw = (hex_nibble(hex6.byte(off)) * 16 + hex_nibble(hex6.byte(off + 1))).to_f64() / 255.0
+    if raw <= 0.04045 { raw / 12.92 } else { std.f64.pow((raw + 0.055) / 1.055, 2.4) }
+}
+
+fn rel_luminance(hex7: str) -> f64 {
+    let h = hex7[1..7]
+    0.2126 * srgb_channel(h, 0) + 0.7152 * srgb_channel(h, 2) + 0.0722 * srgb_channel(h, 4)
+}
+
+pub fn contrast_ratio(a_hex: str, b_hex: str) -> f64 {
+    let la = rel_luminance(a_hex) + 0.05
+    let lb = rel_luminance(b_hex) + 0.05
+    if la > lb { la / lb } else { lb / la }
+}
+
+pub fn is_wcag_large_text(point_size: u64, weight: str) -> bool {
+    let boldish = weight == "bold" || weight == "semibold" || weight == "heavy" || weight == "black" || weight == "condensed"
+    point_size >= 24 || (point_size >= 19 && boldish)
+}
+
+pub fn check_wcag_min(c: ContrastCheck, min_ratio: f64, at: SourceSpan) fails { Problem } {
+    let ratio = contrast_ratio(c.fg_hex, c.bg_hex)
+    if ratio < min_ratio {
+        fail err(at, "E_CONTRAST",
+            "${c.mode} contrast between '${c.fg_name}' (${c.fg_hex}) and '${c.bg_name}' (${c.bg_hex}) falls below ${min_ratio}:1")
+    }
+}
+
+pub fn check_wcag_pair(c: ContrastCheck, at: SourceSpan) fails { Problem } {
+    check_wcag_min(c, 4.5, at)?
+}

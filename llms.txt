@@ -1,0 +1,59 @@
+# Stebe
+
+> Compiled UI language and native storyboard compiler for iOS 27 SwiftUI apps, built for AI coding agents (frontier and small/fast) and Swift engineers.
+
+- Repository: https://github.com/joshp123/stebe
+- Live interactive storyboards: https://stebe-demo.jjpcodes.com
+- Platform: macOS on Apple Silicon (`arm64`), Xcode iPhoneOS SDK (iOS 27), MIT licence
+- Output: Idiomatic native SwiftUI (`@Observable`, `NavigationStack`, iOS 27 Liquid Glass toolbars, `LocalizedStringResource`) with zero proprietary runtime library
+
+## Language design and capabilities
+
+1. **First-class UI architecture primitives:** Declare `tokens`, WCAG-checked `palette`s, semantic `role`s, `copy` decks, typed `component`s with required `slot` contracts, `sheet`s, and `flow` state machines (`state`, `route`, `action`, `event`, `request ... fails { ... }`) directly in `.stebe`.
+2. **Typed data contracts and swappable services:** Define domain records once in `.proto` with one canonical `.textproto` fixture (`import proto`, `export sample`), and bind external capabilities (`Clock`, `Persistence`, `Speech`, `Network`) via `service` / `needs` / `provide live` / `provide preview`. UI lives exclusively in `.stebe`; stores live in pure Foundation/Observation Swift with zero `SwiftUI` imports.
+3. **Built for AI agents without an LSP:** Hard module caps (`<= 180` lines UI, `<= 300` lines data via `E_MODULE_SIZE`), private-by-default visibility, zero import cycles (`E_IMPORT_CYCLE`), explicit `;` termination, idempotent `stebe fmt`, flat greppable `app.sig` (`stebe sig`), `stebe map`, `stebe impact`, `stebe compare`, and 94 compile-time error codes with concrete `fix:` hints.
+4. **Single-command native compilation, storyboards, and optical audit:** `stebe build` emits native SwiftUI, runs store contract tests, builds `<Product>.app`, direct-mounts every state, route, sheet, alert, and dialog natively in Light and Dark mode (~2 to 5s warm via sharded headless Mac Catalyst at ~200 MB RAM, or ~3.7 to 5.5s warm on real iOS 27 Simulator via `STEBE_RENDERER=simulator`), runs 10 optical redliner checks (`layout.txt` + `layout.png`), and feeds a 60fps click-through spatial viewer (`stebe serve`).
+5. **Zero runtime lock-in and greenfield advantage:** Output is plain, standard SwiftUI with zero proprietary runtime library. Because coding agents make app rewrites inexpensive today, starting greenfield iOS apps in Stebe delivers compile-time safety guarantees immediately and scales cleanly to larger apps as tooling matures.
+
+## Failure classes prevented automatically (vs raw SwiftUI)
+
+- **Dead buttons and unwired actions:** Every declared `action` must be wired in every declared `from` state (`E_UNWIRED_ACTION`, `E_DEAD_BUTTON`, `E_ILLEGAL_ACTION`), every state must be reachable (`E_UNREACHABLE_STATE`), and `stebe compare` exits `3` on weakened roles or broken/rewired controls.
+- **UI and business logic entanglement:** Hand-written `.swift` files cannot import `SwiftUI` or declare `: View` (`E_SWIFTUI_ESCAPE`); ambient singletons and `Date()` flakes are replaced by typed `service` providers (`E_MISSING_PROVIDER`).
+- **Unhandled async failures:** Every `request` declares `fails { ... }` and handles every `on fail` arm exhaustively (`E_UNHANDLED_FAILURE`, `E_UNREACHABLE_FAILURE`).
+- **Design drift, contrast failures, and tiny tap targets:** Raw hex, font, spacing, and copy literals fail compilation (`E_RAW_COLOR`, `E_RAW_FONT`, `E_RAW_SPACING`, `E_RAW_COPY`); WCAG 2.1 contrast in Light and Dark (`E_CONTRAST`) and `>= 44pt` hit targets (`E_HIT_TARGET`) are checked before Swift compiles.
+- **Stale SwiftUI APIs and Apple HIG regressions:** 8 shift-left iOS 27 checks reject obsolete APIs (`E_SOFT_DEPRECATED`), toolbar role overrides (`E_TOOLBAR_ROLE`), duplicate sheet CTAs (`E_DUPLICATE_SHEET_CTA`), fake back chevrons (`E_FAKE_BACK_CHROME`), broken `List` `ForEach` rows (`E_MULTI_LIST_ROW`), and SDK 27 `@ContentBuilder` overload traps (`E_CONTENT_BUILDER_OVERLOAD`).
+
+## Verified numbers (measured in repo)
+
+- **94** compile-time error codes (93 Blood compiler + `E_SWIFTUI_ESCAPE` Go guard) with concrete `fix:` hints
+- **10** optical layout redliner checks (5 errors: `TEXT_TRUNCATED`, `SMALL_HIT_TARGET`, `WRAPPED_BADGE`, `TEXT_OVERLAP`, `BAR_OVERLAP`; 5 warnings: `EXCESSIVE_RAILS`, `RAIL_DRIFT`, `ICON_OFF_FIRST_LINE`, `ICON_TEXT_MISALIGNED`, `DIVIDER_OFF_RAIL`)
+- **41** Blood compiler modules (**9,888** lines total, max 348 lines, all `<= 350`), **29** Blood shift-left tests, **13** Go tests
+- **Apple Reminders** (`lang/examples/apple_reminders`): 15 `.stebe` modules (1,529 lines), 0 SwiftUI imports, 28 Light & Dark native frames, `0 errors, 0 warnings` optical audit
+- **Point-Free SyncUps** (`lang/examples/syncups`): 13 `.stebe` modules (905 lines), 0 SwiftUI imports, 28 Light & Dark native frames, `0 errors, 0 warnings` optical audit
+- **Flighty** (`lang/examples/flighty`): 15 `.stebe` modules (1,956 lines), 0 SwiftUI imports, 3 tabs, 16 OLED Dark frames, `0 errors, 0 warnings` optical audit
+- **Planned benchmarks:** cross-model Stebe vs raw SwiftUI reliability suite, 10x faster incremental storyboard builds, interruptible gesture transition phases, generated nominal typed IDs from `.proto`
+
+## CLI commands
+
+- `stebe fmt <dir> [--check]`: format `.stebe` files canonically (4-space indent, explicit `;`, idempotent)
+- `stebe check <dir>`: run SwiftUI escape guard + all 94 compile-time checks
+- `stebe sig <dir>`: print flat greppable signature index (`app.sig`)
+- `stebe map <dir>`: print every screen, state, route, sheet, alert, control, and transition
+- `stebe impact <dir> <symbol>`: print exact caller screens, editors, and flows for a symbol
+- `stebe compare <baseDir> <candidateDir>`: structural regression gate (exit `3` on regression)
+- `stebe build <dir> [--out <outDir>]`: compile SwiftUI, run contract tests, build `.app`, render native PNG storyboards, run optical audit, emit `app_graph.pb` + `app.sig`
+- `stebe serve <dir> [--listen 0.0.0.0:7890]`: live-reloading spatial storyboard viewer
+- `stebe xcode-phase [<App.xcodeproj>]`: keep existing Xcode SwiftUI projects synced on build
+
+## Documentation files
+
+- [README.md](https://github.com/joshp123/stebe/blob/main/README.md): Project overview, language examples, failure-mode table, numbers, install, and CLI reference
+- [SKILL.md](https://github.com/joshp123/stebe/blob/main/SKILL.md): Agent skill instructions for editing, checking, and visually verifying Stebe apps
+- [docs/WHY_STEBE.md](https://github.com/joshp123/stebe/blob/main/docs/WHY_STEBE.md): Language-design architecture and compile-time guarantees vs raw SwiftUI
+- [docs/ERROR_CODES.md](https://github.com/joshp123/stebe/blob/main/docs/ERROR_CODES.md): Complete catalogue of all 94 compile-time error codes and 10 optical redline codes with fix hints
+- [lang/LANGUAGE.md](https://github.com/joshp123/stebe/blob/main/lang/LANGUAGE.md): Grammar, tokens, palettes, controls, flows, and service syntax reference
+- [lang/ARCHITECTURE.md](https://github.com/joshp123/stebe/blob/main/lang/ARCHITECTURE.md): UI/backend boundary, Protobuf records, and single-command build pipeline
+- [lang/examples/apple_reminders/RemindersApp.stebe](https://github.com/joshp123/stebe/blob/main/lang/examples/apple_reminders/RemindersApp.stebe): Pure-Stebe Apple Reminders app example
+- [lang/examples/syncups/SyncUpsApp.stebe](https://github.com/joshp123/stebe/blob/main/lang/examples/syncups/SyncUpsApp.stebe): Pure-Stebe Point-Free SyncUps app example
+- [lang/examples/flighty/FlightyApp.stebe](https://github.com/joshp123/stebe/blob/main/lang/examples/flighty/FlightyApp.stebe): Pure-Stebe Flighty iOS 27 app example
+- [lang/verify.sh](https://github.com/joshp123/stebe/blob/main/lang/verify.sh): Full verification script

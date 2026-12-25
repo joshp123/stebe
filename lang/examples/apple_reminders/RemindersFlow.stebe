@@ -1,0 +1,173 @@
+module RemindersFlow;
+import DesignSystem;
+import RemindersCopy;
+import SchemaAndWorld;
+import OverviewScreen;
+import ReminderScreens;
+import SecondaryScreens;
+import StatusViews;
+import NewReminderSheet;
+import ReminderInspectorSheet;
+import AddListSheet;
+
+export flow RemindersMainFlow(store: RemindersStore) navigation: stack {
+    local searchQuery: String = "";
+
+    state overview;
+    state loadingReminders;
+    state loadError;
+    route todayList;
+    route scheduledList;
+    route allList;
+    route flaggedList;
+    route completedList;
+    route customList(listId: String) sample: store.sampleListId;
+
+    dialog confirmClear {
+        title: RemindersCopy.clearDialogTitle;
+        message: RemindersCopy.clearDialogMessage;
+        button RemindersCopy.clearAllCompleted(destructive) -> emit store.clearCompleted, dismiss;
+        button RemindersCopy.cancelLabel(cancel) -> dismiss;
+    }
+    alert deleteReminderConfirm(reminderId: String) sample: store.sampleReminderId {
+        title: RemindersCopy.deleteAlertTitle;
+        message: RemindersCopy.deleteAlertMessage;
+        button RemindersCopy.deleteLabel(destructive) -> emit store.deleteReminder(id: reminderId), dismiss;
+        button RemindersCopy.cancelLabel(cancel) -> dismiss;
+    }
+
+    request reloadReminders from overview, loadError -> loadingReminders fails { failed } {
+        on .loaded -> become overview;
+        on fail .failed -> become loadError;
+    }
+    action loadSampleData from overview, loadError { emit store.loadSampleData, become overview; }
+    action openToday from overview { push todayList; }
+    action openScheduled from overview { push scheduledList; }
+    action openAll from overview { push allList; }
+    action openFlagged from overview { push flaggedList; }
+    action openCompleted from overview { push completedList; }
+    action openCustomList(listId: String) from overview { push customList(listId); }
+    action openNewReminder(listId: String) from overview, todayList, scheduledList, allList, flaggedList, customList sample: store.sampleListId {
+        present NewReminderSheet(
+            draft: store.beginNewReminder(listId: listId),
+            lists: store.lists,
+            onSave: store.createReminder,
+        );
+    }
+    action openInspector(reminder: Reminder) from overview, todayList, scheduledList, allList, flaggedList, completedList, customList sample: store.sampleReminder {
+        present ReminderInspectorSheet(
+            draft: store.prepareEditDraft(reminder),
+            lists: store.lists,
+            onSave: store.updateReminder,
+            onDelete: store.deleteReminder,
+        );
+    }
+    action openAddList from overview { present AddListSheet(draft: store.beginNewList(), onCreate: store.createList); }
+    action requestClearCompleted from completedList { present dialog confirmClear; }
+    action requestDeleteReminder(reminderId: String) from todayList, scheduledList, allList, flaggedList, completedList, customList, overview {
+        present alert deleteReminderConfirm(reminderId);
+    }
+
+    view overview {
+        when(store.hasLoadError) {
+            RemindersLoadErrorView(
+                errorMessage: store.loadErrorMessage,
+                onRetry: reloadReminders,
+                onLoadSampleData: loadSampleData,
+            );
+        } else {
+            when(searchQuery.isEmpty) {
+                RemindersOverviewContent(
+                    store: store,
+                    onOpenToday: openToday,
+                    onOpenScheduled: openScheduled,
+                    onOpenAll: openAll,
+                    onOpenFlagged: openFlagged,
+                    onOpenCompleted: openCompleted,
+                    onOpenCustomList: openCustomList,
+                    onNewReminder: openNewReminder,
+                    onAddList: openAddList,
+                    onDeleteList: store.deleteList,
+                )
+                    .searchable(text: $searchQuery, prompt: RemindersCopy.searchPrompt);
+            } else {
+                SearchResultsScreen(
+                    query: searchQuery,
+                    store: store,
+                    onInspect: openInspector,
+                    onDelete: requestDeleteReminder,
+                )
+                    .searchable(text: $searchQuery, prompt: RemindersCopy.searchPrompt);
+            }
+        }
+    }
+
+    view loadingReminders {
+        RemindersLoadingView();
+    }
+
+    view loadError {
+        RemindersLoadErrorView(
+            errorMessage: store.loadErrorMessage,
+            onRetry: reloadReminders,
+            onLoadSampleData: loadSampleData,
+        );
+    }
+
+    view todayList {
+        TodayRemindersScreen(
+            store: store,
+            onNewReminder: openNewReminder,
+            onInspect: openInspector,
+            onDelete: requestDeleteReminder,
+        );
+    }
+
+    view scheduledList {
+        ScheduledRemindersScreen(
+            store: store,
+            onNewReminder: openNewReminder,
+            onInspect: openInspector,
+            onDelete: requestDeleteReminder,
+        );
+    }
+
+    view allList {
+        AllRemindersScreen(
+            store: store,
+            onNewReminder: openNewReminder,
+            onInspect: openInspector,
+            onDelete: requestDeleteReminder,
+        );
+    }
+
+    view flaggedList {
+        FlaggedRemindersScreen(
+            store: store,
+            onNewReminder: openNewReminder,
+            onInspect: openInspector,
+            onDelete: requestDeleteReminder,
+        );
+    }
+
+    view completedList {
+        CompletedRemindersScreen(
+            store: store,
+            onClearCompleted: requestClearCompleted,
+            onInspect: openInspector,
+            onDelete: requestDeleteReminder,
+        );
+    }
+
+    view customList {
+        when(let list = store.list(id: listId)) {
+            CustomListRemindersScreen(
+                list: list,
+                store: store,
+                onNewReminder: openNewReminder,
+                onInspect: openInspector,
+                onDelete: requestDeleteReminder,
+            );
+        }
+    }
+}

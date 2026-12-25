@@ -1,0 +1,198 @@
+namespace stebe
+
+pub fn Parser.parse_view_arg(mut p: Parser) -> ViewArg fails { Problem } {
+    let label = ""
+    if p.at().kind == TokenKind.Ident && p.peek(1).text == ":" {
+        label = p.expect_ident()?.text
+        p.expect(":")?
+    }
+    let start = p.at()
+    if label == "action" {
+        let target_path = p.parse_dotted_path()?
+        let arg_expr = ""
+        if p.eat("(") {
+            if !p.eat(")") {
+                let path = p.parse_dotted_path()?
+                arg_expr = path.0
+                p.expect(")")?
+            }
+        }
+        let action_dismiss = false
+        if p.at().text == "," && p.peek(1).text == "dismiss" {
+            p.pos += 2
+            action_dismiss = true
+        }
+        let full = if arg_expr.is_empty() { target_path.0.clone() } else { "${target_path.0}($arg_expr)" }
+        return ViewArg {
+            label: move label, expr: move full, root_ident: target_path.1,
+            span: target_path.2, is_string_lit: false, is_hex_lit: false, is_number_lit: false,
+            is_raw: false, is_action: true, action_target: target_path.0, action_arg: move arg_expr,
+            action_dismiss,
+        }
+    }
+    if p.eat("raw") {
+        p.expect("(")?
+        let inner = p.parse_view_arg()?
+        p.expect(")")?
+        return ViewArg {
+            label: move label, expr: inner.expr, root_ident: inner.root_ident, span: start.span,
+            is_string_lit: inner.is_string_lit, is_hex_lit: inner.is_hex_lit, is_number_lit: inner.is_number_lit,
+            is_raw: true, is_action: false, action_target: "", action_arg: "", action_dismiss: false,
+        }
+    }
+    if p.eat("[") {
+        let items = Vec.new<str>()
+        while !p.eat("]") {
+            let s = p.parse_view_arg()?
+            let sv = if p.for_fmt {
+                if s.is_raw { "raw(${s.expr})" } else { s.expr }
+            } else {
+                map_token_expr(s.expr)
+            }
+            items.push(move sv)
+            if !p.eat(",") {
+                p.expect("]")?
+                break
+            }
+        }
+        return ViewArg {
+            label: move label, expr: "[${std.text.join(items, ", ")}]", root_ident: "", span: start.span,
+            is_string_lit: false, is_hex_lit: false, is_number_lit: false, is_raw: false,
+            is_action: false, action_target: "", action_arg: "", action_dismiss: false,
+        }
+    }
+    if start.kind == TokenKind.StringLit {
+        p.pos += 1
+        return ViewArg {
+            label: move label, expr: "\"${start.text}\"", root_ident: "", span: start.span,
+            is_string_lit: true, is_hex_lit: false, is_number_lit: false, is_raw: false,
+            is_action: false, action_target: "", action_arg: "", action_dismiss: false,
+        }
+    }
+    if start.kind == TokenKind.HexColor {
+        p.pos += 1
+        return ViewArg {
+            label: move label, expr: start.text, root_ident: "", span: start.span,
+            is_string_lit: false, is_hex_lit: true, is_number_lit: false, is_raw: false,
+            is_action: false, action_target: "", action_arg: "", action_dismiss: false,
+        }
+    }
+    if start.kind == TokenKind.Number || (start.text == "-" && p.peek(1).kind == TokenKind.Number) {
+        let neg = p.eat("-")
+        let num_tok = p.at()
+        p.pos += 1
+        let num_str = if neg { "-${num_tok.text}" } else { num_tok.text.clone() }
+        if p.eat("...") {
+            let hi_neg = p.eat("-")
+            let hi_tok = p.at()
+            let hi_str = if hi_tok.kind == TokenKind.Number {
+                p.pos += 1
+                if hi_neg { "-${hi_tok.text}" } else { hi_tok.text.clone() }
+            } else {
+                p.parse_dotted_path()?.0
+            }
+            return ViewArg {
+                label: move label, expr: "$num_str...$hi_str", root_ident: "", span: start.span,
+                is_string_lit: false, is_hex_lit: false, is_number_lit: false, is_raw: false,
+                is_action: false, action_target: "", action_arg: "", action_dismiss: false,
+            }
+        }
+        return ViewArg {
+            label: move label, expr: move num_str, root_ident: "", span: start.span,
+            is_string_lit: false, is_hex_lit: false, is_number_lit: true, is_raw: false,
+            is_action: false, action_target: "", action_arg: "", action_dismiss: false,
+        }
+    }
+    if p.eat("$") {
+        let path = p.parse_dotted_path()?
+        return ViewArg {
+            label: move label, expr: "$$${path.0}", root_ident: move path.1, span: start.span,
+            is_string_lit: false, is_hex_lit: false, is_number_lit: false, is_raw: false,
+            is_action: false, action_target: "", action_arg: "", action_dismiss: false,
+        }
+    }
+    if p.eat(".") {
+        let member = p.expect_ident()?
+        let full = ".${member.text}"
+        if p.eat("(") {
+            let sub = Vec.new<str>()
+            while !p.eat(")") {
+                let s = p.parse_view_arg()?
+                let sv = if p.for_fmt && s.is_raw { "raw(${s.expr})" } else { s.expr }
+                let rendered = if s.label.is_empty() { move sv } else { "${s.label}: $sv" }
+                sub.push(move rendered)
+                if !p.eat(",") {
+                    p.expect(")")?
+                    break
+                }
+            }
+            full.push("(${std.text.join(sub, ", ")})")
+        }
+        return ViewArg {
+            label: move label, expr: move full, root_ident: "", span: start.span,
+            is_string_lit: false, is_hex_lit: false, is_number_lit: false, is_raw: false,
+            is_action: false, action_target: "", action_arg: "", action_dismiss: false,
+        }
+    }
+    let path = p.parse_dotted_path()?
+    let expr = path.0
+    if p.eat("...") {
+        let hi_neg = p.eat("-")
+        let hi_tok = p.at()
+        let hi_str = if hi_tok.kind == TokenKind.Number {
+            p.pos += 1
+            if hi_neg { "-${hi_tok.text}" } else { hi_tok.text.clone() }
+        } else {
+            p.parse_dotted_path()?.0
+        }
+        return ViewArg {
+            label: move label, expr: "$expr...$hi_str", root_ident: move path.1, span: path.2,
+            is_string_lit: false, is_hex_lit: false, is_number_lit: false, is_raw: false,
+            is_action: false, action_target: "", action_arg: "", action_dismiss: false,
+        }
+    }
+    let sub_num = false
+    let sub_str = false
+    let sub_hex = false
+    if p.eat("(") {
+        let sub = Vec.new<str>()
+        while !p.eat(")") {
+            let s = p.parse_view_arg()?
+            if !s.is_raw {
+                if s.is_number_lit { sub_num = true }
+                if s.is_string_lit { sub_str = true }
+                if s.is_hex_lit { sub_hex = true }
+            }
+            let sv = if p.for_fmt {
+                if s.is_raw { "raw(${s.expr})" } else { s.expr }
+            } else {
+                map_token_expr(s.expr)
+            }
+            let rendered = if s.label.is_empty() { move sv } else { "${s.label}: $sv" }
+            sub.push(move rendered)
+            if !p.eat(",") {
+                p.expect(")")?
+                break
+            }
+        }
+        expr.push("(${std.text.join(sub, ", ")})")
+    }
+    ViewArg {
+        label: move label, expr: move expr, root_ident: move path.1, span: path.2,
+        is_string_lit: sub_str, is_hex_lit: sub_hex, is_number_lit: sub_num, is_raw: false,
+        is_action: false, action_target: "", action_arg: "", action_dismiss: false,
+    }
+}
+
+pub fn Parser.parse_arg_list(mut p: Parser) -> Vec<ViewArg> fails { Problem } {
+    let args = Vec.new<ViewArg>()
+    if !p.eat("(") { return move args }
+    while !p.eat(")") {
+        args.push(p.parse_view_arg()?)
+        if !p.eat(",") {
+            p.expect(")")?
+            break
+        }
+    }
+    move args
+}

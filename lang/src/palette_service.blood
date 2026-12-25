@@ -1,0 +1,330 @@
+namespace stebe
+
+// First-class tokenised palettes for Protobuf enums and Blood-style service/needs/provide wiring.
+
+pub struct PaletteCase {
+    is_default: bool,
+    name: Token,
+    fill_light: Token,
+    fill_dark: Token,
+    ink_light: Token,
+    ink_dark: Token,
+    label: Token,
+}
+
+pub struct PaletteDecl {
+    exported: bool,
+    name: Token,
+    enum_name: Token,
+    cases: Vec<PaletteCase>,
+}
+
+pub struct ServiceParam {
+    name: Token,
+    ty: str,
+}
+
+pub struct ServiceMethod {
+    name: Token,
+    params: Vec<ServiceParam>,
+    is_async: bool,
+    is_throws: bool,
+    return_ty: str,
+}
+
+pub struct ServiceDecl {
+    exported: bool,
+    name: Token,
+    methods: Vec<ServiceMethod>,
+}
+
+pub struct ProvideBinding {
+    service_name: Token,
+    impl_expr: str,
+    span: SourceSpan,
+}
+
+pub struct ProvideBlock {
+    env_name: Token, // "live" | "preview" | named environment
+    bindings: Vec<ProvideBinding>,
+}
+
+pub fn Parser.parse_palette(mut p: Parser, exported: bool) -> PaletteDecl fails { Problem } {
+    let name = p.expect_ident()?
+    p.expect("for")?
+    let enum_name = p.expect_ident()?
+    p.expect("{")?
+    let cases = Vec.new<PaletteCase>()
+    while !p.eat("}") {
+        if p.at().text == ";" { p.reject_block_semi()?; continue }
+        let is_default = p.eat("default")
+        p.expect("case")?
+        let cname = p.expect_ident()?
+        p.expect("fill")?
+        let fl = p.expect_hex()?
+        let fd = if p.at().kind == TokenKind.HexColor { p.expect_hex()? } else { fl.clone() }
+        p.expect("ink")?
+        let il = p.expect_hex()?
+        let id = if p.at().kind == TokenKind.HexColor { p.expect_hex()? } else { il.clone() }
+        p.expect("label")?
+        let lbl = p.at()
+        if lbl.kind != TokenKind.StringLit {
+            fail err(lbl.span, "E_PARSE", "palette case '${cname.text}' expects a string literal after 'label'")
+        }
+        p.pos += 1
+        if !p.strict_semi { let _ = p.eat(",") }
+        p.expect_semi()?
+        cases.push(PaletteCase {
+            is_default, name: move cname,
+            fill_light: move fl, fill_dark: move fd,
+            ink_light: move il, ink_dark: move id,
+            label: move lbl,
+        })
+    }
+    if cases.is_empty() {
+        fail err_fix(name.span, "E_PALETTE",
+            "palette '${name.text}' must declare at least one case",
+            "add `case <enumCase> fill #RRGGBB ink #RRGGBB label \"Label\";` entries inside the palette")
+    }
+    PaletteDecl { exported, name: move name, enum_name: move enum_name, cases: move cases }
+}
+
+pub fn Parser.parse_service(mut p: Parser, exported: bool) -> ServiceDecl fails { Problem } {
+    let name = p.expect_ident()?
+    p.expect("{")?
+    let methods = Vec.new<ServiceMethod>()
+    while !p.eat("}") {
+        if p.at().text == ";" { p.reject_block_semi()?; continue }
+        let _ = p.eat("fn")
+        let mname = p.expect_ident()?
+        p.expect("(")?
+        let params = Vec.new<ServiceParam>()
+        while !p.eat(")") {
+            let pn = p.expect_ident()?
+            p.expect(":")?
+            let pty = p.parse_type_name()?
+            params.push(ServiceParam { name: move pn, ty: move pty })
+            if !p.eat(",") { p.expect(")")?; break }
+        }
+        let is_async = p.eat("async")
+        let is_throws = p.eat("throws")
+        let ret_ty = "Void"
+        if p.eat("->") {
+            ret_ty = p.parse_type_name()?
+        }
+        if !p.strict_semi { let _ = p.eat(",") }
+        p.expect_semi()?
+        methods.push(ServiceMethod {
+            name: move mname, params: move params, is_async, is_throws, return_ty: move ret_ty,
+        })
+    }
+    if methods.is_empty() {
+        fail err_fix(name.span, "E_SERVICE",
+            "service '${name.text}' must declare at least one method",
+            "add method signatures such as `nowIso() -> String;` inside the service block")
+    }
+    ServiceDecl { exported, name: move name, methods: move methods }
+}
+
+pub fn Parser.parse_provide_block(mut p: Parser) -> ProvideBlock fails { Problem } {
+    let env_name = p.expect_ident()?
+    p.expect("{")?
+    let bindings = Vec.new<ProvideBinding>()
+    while !p.eat("}") {
+        if p.at().text == ";" { p.reject_block_semi()?; continue }
+        let first = p.expect_ident()?
+        let sname = first.clone()
+        let expr = ""
+        if p.eat("=") {
+            let rhs = p.parse_provider_expr()?
+            expr = move rhs
+        } else if p.eat(".") {
+            let impl_tok = p.expect_ident()?
+            let raw_args = p.parse_provider_args()?
+            expr = "${first.text}.${impl_tok.text}$raw_args"
+        } else {
+            fail err_fix(p.at().span, "E_PARSE",
+                "expected '=' or '.<Impl>' after service '${first.text}' in provide block",
+                "write `Clock.Live;` or `Clock = Clock.Fixed(\"2026-12-25T09:41:00Z\");`")
+        }
+        if !p.strict_semi { let _ = p.eat(",") }
+        p.expect_semi()?
+        bindings.push(ProvideBinding { service_name: move sname, impl_expr: move expr, span: first.span })
+    }
+    ProvideBlock { env_name: move env_name, bindings: move bindings }
+}
+
+priv fn Parser.parse_provider_expr(mut p: Parser) -> str fails { Problem } {
+    let path = p.parse_dotted_path()?.0
+    let args = p.parse_provider_args()?
+    "$path$args"
+}
+
+priv fn Parser.parse_provider_args(mut p: Parser) -> str fails { Problem } {
+    if !p.eat("(") { return "" }
+    let parts = Vec.new<str>()
+    while !p.eat(")") {
+        let a = p.parse_view_arg()?
+        let ev = if p.for_fmt {
+            if a.is_raw { "raw(${a.expr})" } else { a.expr }
+        } else {
+            map_token_expr(a.expr)
+        }
+        if a.label.is_empty() { parts.push(move ev) }
+        else { parts.push("${a.label}: $ev") }
+        if !p.eat(",") { p.expect(")")?; break }
+    }
+    "(${std.text.join(parts, ", ")})"
+}
+
+pub fn check_palettes(modules: Vec<StebeModule>) fails { Problem } {
+    let proto_enums = Set.new<str>()
+    let has_protos = false
+    for m in modules {
+        for pf in m.proto_files {
+            has_protos = true
+            for en in pf.enums { let _ = proto_enums.insert(en.clone()) }
+        }
+    }
+    for m in modules {
+        for pal in m.palettes {
+            if has_protos && !proto_enums.contains(pal.enum_name.text) {
+                fail err_fix(pal.enum_name.span, "E_PALETTE_ENUM",
+                    "palette '${pal.name.text}' targets unknown Protobuf enum '${pal.enum_name.text}'",
+                    "declare `enum ${pal.enum_name.text}` in an imported .proto file")
+            }
+            let seen = Set.new<str>()
+            for c in pal.cases {
+                if !seen.insert(c.name.text.clone()) {
+                    fail err_fix(c.name.span, "E_DUP_PALETTE_CASE",
+                        "duplicate case '${c.name.text}' in palette '${pal.name.text}'",
+                        "remove or rename the duplicate palette case")
+                }
+                check_wcag_pair(ContrastCheck {
+                    fg_name: "${pal.name.text}.${c.name.text}.ink",
+                    fg_hex: c.ink_light.text.clone(),
+                    bg_name: "${pal.name.text}.${c.name.text}.fill",
+                    bg_hex: c.fill_light.text.clone(),
+                    mode: "light",
+                }, c.name.span)?
+                check_wcag_pair(ContrastCheck {
+                    fg_name: "${pal.name.text}.${c.name.text}.ink",
+                    fg_hex: c.ink_dark.text.clone(),
+                    bg_name: "${pal.name.text}.${c.name.text}.fill",
+                    bg_hex: c.fill_dark.text.clone(),
+                    mode: "dark",
+                }, c.name.span)?
+            }
+        }
+    }
+}
+
+pub fn check_app_services(app: AppDecl, m: StebeModule, idx: SymbolIndex) fails { Problem } {
+    for need in app.model_needs {
+        let resolved = resolve_visible_symbol(idx, m, need.text, "service", need.span)?
+        if resolved.is_none() {
+            fail err_fix(need.span, "E_UNKNOWN_SERVICE",
+                "app '${app.name.text}' model needs unknown service '${need.text}'",
+                "declare `export service ${need.text} { ... }` and import its module")
+        }
+    }
+    let seen_envs = Set.new<str>()
+    let provided_by_env = Map.new<str, Set<str>>()
+    for pb in app.provides {
+        if !seen_envs.insert(pb.env_name.text.clone()) {
+            fail err_fix(pb.env_name.span, "E_DUP_PROVIDE",
+                "duplicate `provide ${pb.env_name.text}` block in app '${app.name.text}'",
+                "merge all service bindings for '${pb.env_name.text}' into one `provide ${pb.env_name.text} { ... }` block")
+        }
+        let bound = Set.new<str>()
+        for b in pb.bindings {
+            let resolved = resolve_visible_symbol(idx, m, b.service_name.text, "service", b.service_name.span)?
+            if resolved.is_none() {
+                fail err_fix(b.service_name.span, "E_UNKNOWN_SERVICE",
+                    "`provide ${pb.env_name.text}` binds unknown service '${b.service_name.text}'",
+                    "declare `export service ${b.service_name.text} { ... }` and import its module")
+            }
+            if !bound.insert(b.service_name.text.clone()) {
+                fail err_fix(b.service_name.span, "E_DUP_PROVIDER",
+                    "duplicate provider for service '${b.service_name.text}' in `provide ${pb.env_name.text}`",
+                    "provide each service once per environment")
+            }
+        }
+        provided_by_env.insert(pb.env_name.text.clone(), move bound)
+    }
+    if !app.model_needs.is_empty() {
+        let required_envs = ["live", "preview"]
+        for env in required_envs {
+            let .Some(bound) = provided_by_env.lookup(env) else {
+                fail err_fix(app.model_type.span, "E_MISSING_PROVIDER",
+                    "app '${app.name.text}' model needs services but omits `provide $env { ... }`",
+                    "add `provide $env { ... }` binding every service in `needs { ... }`")
+            }
+            for need in app.model_needs {
+                if !bound.contains(need.text) {
+                    fail err_fix(need.span, "E_MISSING_PROVIDER",
+                        "`provide $env` in app '${app.name.text}' does not provide required service '${need.text}'",
+                        "bind `${need.text}` inside `provide $env { ... }`")
+                }
+            }
+        }
+    }
+}
+
+priv fn lower_first_ascii(s: str) -> str {
+    if s.is_empty() { return "" }
+    let c = s.byte(0)
+    if c >= 65 && c <= 90 {
+        let b = std.bytes.Bytes.new()
+        b.push_byte(c + 32)
+        if s.len() > 1 { b.push_str(s[1..s.len()]) }
+        return try { b.to_str()? } catch { std.Malformed { .. } => s.clone() }
+    }
+    s.clone()
+}
+
+pub fn resolve_provider_swift_expr(service_name: str, expr: str) -> str {
+    let prefix = "$service_name."
+    if expr.starts_with(prefix) {
+        let rest = expr[prefix.len()..expr.len()]
+        let lp = 0u64
+        let i = 0u64
+        while i < rest.len() {
+            if rest.byte(i) == 40 { lp = i; break }
+            i += 1
+        }
+        if lp > 0 {
+            let variant = rest[0..lp]
+            let tail = rest[lp..rest.len()]
+            return "${variant}${service_name}${tail}"
+        }
+        return "${rest}${service_name}()"
+    }
+    expr.clone()
+}
+
+pub fn build_provided_model_expr(app: AppDecl, env_name: str) -> Option<str> {
+    let found: Option<ProvideBlock> = .None
+    for pb in app.provides {
+        if pb.env_name.text == env_name { found = .Some(pb.clone()); break }
+    }
+    let .Some(pb) = found else { return .None }
+    let by_svc = Map.new<str, str>()
+    for b in pb.bindings {
+        by_svc.insert(b.service_name.text.clone(), resolve_provider_swift_expr(b.service_name.text, b.impl_expr))
+    }
+    let args = Vec.new<str>()
+    if !app.model_needs.is_empty() {
+        for need in app.model_needs {
+            if by_svc.lookup(need.text) is .Some(val) {
+                args.push("${lower_first_ascii(need.text)}: $val")
+            }
+        }
+    } else {
+        for b in pb.bindings {
+            let val = resolve_provider_swift_expr(b.service_name.text, b.impl_expr)
+            args.push("${lower_first_ascii(b.service_name.text)}: $val")
+        }
+    }
+    .Some("${app.model_type.text}(${std.text.join(args, ", ")})")
+}

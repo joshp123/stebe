@@ -1,0 +1,140 @@
+module OverviewScreen;
+import DesignSystem;
+import RemindersCopy;
+import SchemaAndWorld;
+import SmartListTile;
+import StatusViews;
+
+export component RemindersOverviewContent(
+    store: RemindersStore,
+    onOpenToday: effect(),
+    onOpenScheduled: effect(),
+    onOpenAll: effect(),
+    onOpenFlagged: effect(),
+    onOpenCompleted: effect(),
+    onOpenCustomList: effect(String),
+    onNewReminder: effect(String),
+    onAddList: effect(),
+    onDeleteList: effect(String),
+) requires {
+    slot smartListsGrid;
+    slot userListsSection;
+} {
+    ScrollView {
+        VStack(alignment: .leading, spacing: space.section) {
+            when(let saveErr = store.persistenceErrorMessage) {
+                RemindersSaveErrorBanner(message: saveErr);
+            }
+            slot smartListsGrid {
+                LazyVGrid(columns: 2, spacing: space.gutter) {
+                    Button(action: onOpenToday) {
+                        SmartListTile(
+                            title: RemindersCopy.todayTitle,
+                            countText: store.todayCountText,
+                            symbolName: store.todaySymbolName,
+                            gradientStart: color.todayTileStart,
+                            gradientEnd: color.todayTileEnd,
+                        );
+                    }
+                    .buttonStyle(.plain);
+                    Button(action: onOpenScheduled) {
+                        SmartListTile(
+                            title: RemindersCopy.scheduledTitle,
+                            countText: store.scheduledCountText,
+                            symbolName: icon.scheduled,
+                            gradientStart: color.scheduledTileStart,
+                            gradientEnd: color.scheduledTileEnd,
+                        );
+                    }
+                    .buttonStyle(.plain);
+                    Button(action: onOpenAll) {
+                        SmartListTile(
+                            title: RemindersCopy.allTitle,
+                            countText: store.allCountText,
+                            symbolName: icon.allTray,
+                            gradientStart: color.allTileStart,
+                            gradientEnd: color.allTileEnd,
+                        );
+                    }
+                    .buttonStyle(.plain);
+                    Button(action: onOpenFlagged) {
+                        SmartListTile(
+                            title: RemindersCopy.flaggedTitle,
+                            countText: store.flaggedCountText,
+                            symbolName: icon.flagged,
+                            gradientStart: color.flaggedTileStart,
+                            gradientEnd: color.flaggedTileEnd,
+                        );
+                    }
+                    .buttonStyle(.plain);
+                    Button(action: onOpenCompleted) {
+                        SmartListTile(
+                            title: RemindersCopy.completedTitle,
+                            countText: store.completedCountText,
+                            symbolName: icon.completed,
+                            gradientStart: color.completedTileStart,
+                            gradientEnd: color.completedTileEnd,
+                        );
+                    }
+                    .buttonStyle(.plain);
+                }
+            }
+            slot userListsSection {
+                VStack(alignment: .leading, spacing: space.tight) {
+                    Text(RemindersCopy.myListsHeader).role(sectionHeading);
+                    VStack(spacing: space.xxs) {
+                        ForEach(store.lists) { list in
+                            HStack(spacing: space.xxs) {
+                                Button(action: onOpenCustomList(list.id)) {
+                                    UserListRow(list: list, countText: store.countTextForList(id: list.id));
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(role: .destructive, action: onDeleteList(list.id)) {
+                                        Label(RemindersCopy.deleteLabel, icon: icon.trash);
+                                    }
+                                }
+                                when(store.isEditingLists) {
+                                    Button(role: .destructive, action: onDeleteList(list.id)) {
+                                        Icon(icon.deleteCircle);
+                                    }
+                                    .role(deleteListButton)
+                                    .accessibilityLabel(RemindersCopy.deleteLabel);
+                                }
+                            }
+                        }
+                    }
+                    .background(color.card, in: RoundedRectangle(cornerRadius: radius.smartTile, style: .continuous));
+                }
+            }
+        }
+        .padding(.horizontal, space.standard)
+        .padding(.vertical, space.tight);
+    }
+    .background(color.ground)
+    .navigationBarTitleDisplayMode(.inline)
+    .safeAreaInset(edge: .bottom) {
+        HStack {
+            Spacer();
+            Button(action: onNewReminder(store.defaultListId)) { Icon(icon.plus).role(floatingAddButton); }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.circle)
+            .tint(color.fabBlue)
+            .accessibilityLabel(RemindersCopy.newReminder);
+        }
+        .padding(.horizontal, space.standard)
+        .padding(.bottom, space.tight);
+    }
+    .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(action: onAddList) { Label(RemindersCopy.addList, icon: icon.addList); }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            when(store.isEditingLists) {
+                Button(RemindersCopy.doneLabel, action: store.toggleEditingLists);
+            } else {
+                Button(RemindersCopy.editLabel, action: store.toggleEditingLists);
+            }
+        }
+    }
+}

@@ -560,6 +560,7 @@ swift_cmd = [
     "-swift-version", plan["hostSwiftVersion"],
     "-parse-as-library",
     "-Onone",
+    "-D", "STEBE_EXPORT_HOST",
     "-I", str(build_tmp / "mod_inc"),
     "-Xlinker", "-stack_size", "-Xlinker", "0x800000",
     "-framework", "IOKit",

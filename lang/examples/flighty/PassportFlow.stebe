@@ -1,0 +1,114 @@
+module PassportFlow;
+import DesignSystem;
+import FlightyRoles;
+import SchemaAndWorld;
+import FlightyCopy;
+import PassportComponents;
+
+export component PassportDashboardView(
+    summary: PassportSummary,
+    isAllTime: Bool,
+    is2026: Bool,
+    is2025: Bool,
+    onAllTime: effect(),
+    on2026: effect(),
+    on2025: effect(),
+) requires {
+    slot yearFilter;
+    slot heroSection;
+    slot metricsGrid;
+    slot rankings;
+} {
+    ScrollView {
+        VStack(alignment: .leading, spacing: space.section) {
+            slot yearFilter {
+                PassportYearBar(
+                    isAllTime: isAllTime,
+                    is2026: is2026,
+                    is2025: is2025,
+                    onAllTime: onAllTime,
+                    on2026: on2026,
+                    on2025: on2025,
+                );
+            }
+            slot heroSection {
+                PassportHeroCard(summary: summary);
+            }
+            slot metricsGrid {
+                LazyVGrid(columns: 2, spacing: space.gutter) {
+                    PassportMetricTile(label: PassportCopy.metricFlights, value: summary.flightCountText);
+                    PassportMetricTile(label: PassportCopy.metricCountries, value: summary.countriesCountText);
+                    PassportMetricTile(label: PassportCopy.metricAirports, value: summary.airportsCountText);
+                    PassportMetricTile(label: PassportCopy.metricAirlines, value: summary.airlinesCountText);
+                    PassportMetricTile(label: PassportCopy.metricHours, value: summary.hoursFormatted);
+                    PassportMetricTile(label: PassportCopy.metricDelay, value: summary.delayFormatted);
+                }
+            }
+            slot rankings {
+                when(summary.hasTopAircraft) {
+                    PassportRankSection(
+                        heading: PassportCopy.topAircraftHeading,
+                        items: summary.topAircraft,
+                        barTint: color.accentBlue,
+                    );
+                }
+                when(summary.hasTopRoutes) {
+                    PassportRankSection(
+                        heading: PassportCopy.topRoutesHeading,
+                        items: summary.topRoutes,
+                        barTint: color.statusGreen,
+                    );
+                }
+            }
+        }
+        .padding(space.standard);
+    }
+    .background(color.ground)
+    .navigationTitle(PassportCopy.screenTitle);
+}
+
+export flow FlightPassportFlow(store: FlightyStore) navigation: stack {
+    state allTime;
+    state year2026;
+    state year2025;
+
+    action selectAllTime from allTime, year2026, year2025 { become allTime; }
+    action select2026 from allTime, year2026, year2025 { become year2026; }
+    action select2025 from allTime, year2026, year2025 { become year2025; }
+
+    view allTime {
+        PassportDashboardView(
+            summary: store.passportSummary(for: .allTime),
+            isAllTime: true,
+            is2026: false,
+            is2025: false,
+            onAllTime: selectAllTime,
+            on2026: select2026,
+            on2025: select2025,
+        );
+    }
+
+    view year2026 {
+        PassportDashboardView(
+            summary: store.passportSummary(for: .year2026),
+            isAllTime: false,
+            is2026: true,
+            is2025: false,
+            onAllTime: selectAllTime,
+            on2026: select2026,
+            on2025: select2025,
+        );
+    }
+
+    view year2025 {
+        PassportDashboardView(
+            summary: store.passportSummary(for: .year2025),
+            isAllTime: false,
+            is2026: false,
+            is2025: true,
+            onAllTime: selectAllTime,
+            on2026: select2026,
+            on2025: select2025,
+        );
+    }
+}

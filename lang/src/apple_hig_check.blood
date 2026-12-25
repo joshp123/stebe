@@ -1,0 +1,194 @@
+namespace stebe
+
+// Shift-left Apple SwiftUI Specialist & iOS 27 HIG guardrails.
+// Zero extra syntax: checks standard Stebe ASTs for anti-patterns documented in
+// Apple's SwiftUI Specialist, SDK 27 What's New, and Liquid Glass guides.
+
+pub fn check_apple_hig(modules: Vec<StebeModule>, design: DesignTable, mut errors: Vec<Problem>) {
+    for m in modules {
+        for td in m.tokens_decls {
+            for t in td.types {
+                if t.design == "monospaced" && !t.is_custom && t.rank <= 2 {
+                    errors.push(err(t.name.span, "E_MONOSPACE_PROSE",
+                        "type '${t.name.text}' uses full monospaced font on low-rank prose (rank ${t.rank}); use proportional SF Pro with 'tabular: true' (.monospacedDigit()) or mark 'custom'"))
+                }
+            }
+        }
+        for c in m.components {
+            check_hig_node(c.body, false, false, false, mut errors)
+            if c.is_sheet {
+                check_sheet_duplicate_cta(c.body, c.name.text, design, mut errors)
+            }
+        }
+        for f in m.flows {
+            for vw in f.views {
+                check_hig_node(vw.body, false, false, f.use_nav_stack, mut errors)
+            }
+        }
+        for v in m.variants {
+            if v.is_flow_variant {
+                for fv in v.flow_views { check_hig_node(fv.body, false, false, false, mut errors) }
+            } else {
+                check_hig_node(v.body, false, false, false, mut errors)
+            }
+        }
+    }
+}
+
+priv fn soft_deprecated_replacement(name: str) -> str {
+    if name == "cornerRadius" { return ".clipShape(.rect(cornerRadius: ...)) or ConcentricRectangle" }
+    if name == "foregroundColor" { return ".foregroundStyle(...)" }
+    if name == "accentColor" { return ".tint(...)" }
+    if name == "navigationBarTitle" { return ".navigationTitle(...)" }
+    if name == "navigationBarItems" { return ".toolbar { ToolbarItem(...) }" }
+    if name == "navigationBarHidden" { return ".toolbarVisibility(.hidden, for: .navigationBar)" }
+    if name == "tabItem" { return "Tab(title, systemImage:) { ... }" }
+    if name == "statusBarHidden" { return ".toolbarVisibility(.hidden, for: .statusBar)" }
+    if name == "toolbarBackground" { return ".toolbarBackgroundVisibility(...)" }
+    ""
+}
+
+priv fn check_hig_node(
+    node: ViewNode,
+    in_toolbar: bool,
+    in_list: bool,
+    in_nav_stack: bool,
+    mut errors: Vec<Problem>,
+) {
+    let child_tb = in_toolbar || node.name.text == "ToolbarItem" || node.name.text == "ToolbarItemGroup"
+    let child_list = in_list || (node.kind == "view" && (node.name.text == "List" || node.name.text == "Form"))
+
+    if node.kind == "view" && node.name.text == "NavigationView" {
+        errors.push(err(node.name.span, "E_SOFT_DEPRECATED",
+            "NavigationView is deprecated; use 'navigation: stack' (NavigationStack)"))
+    }
+
+    if node.kind == "view" && node.name.text == "Group" && node.children.len() == 1 {
+        errors.push(err(node.name.span, "E_SINGLE_CHILD_GROUP",
+            "Group wrapping a single view adds no layout value (Apple structure.md); remove the redundant Group"))
+    }
+
+    // Apple foreach.md: List ForEach row bodies must be unary (single top-level view).
+    if node.kind == "foreach" && in_list {
+        if node.children.len() > 1 {
+            errors.push(err(node.name.span, "E_MULTI_LIST_ROW",
+                "ForEach inside List emits ${node.children.len()} sibling views per row (breaks SwiftUI List fast path); wrap in one row view and let List draw separators"))
+        } else if node.children.len() == 1 {
+            let only = node.children[0]
+            if (only.kind == "when" || only.kind == "unless") && only.else_children.is_empty() {
+                errors.push(err(only.name.span, "E_MULTI_LIST_ROW",
+                    "conditional '${only.kind}' without 'else' directly inside List ForEach breaks unary row identity (Apple foreach.md)"))
+            }
+        }
+    }
+
+    // Fake back button inside a NavigationStack flow.
+    if in_nav_stack && node.kind == "view" && node.name.text == "Button" && contains_back_icon(node) {
+        errors.push(err(node.name.span, "E_FAKE_BACK_CHROME",
+            "hand-rolled back button inside a 'navigation: stack' flow fights native iOS back navigation; use 'route' + 'push'/'pop' + NavigationLink"))
+    }
+
+    for md in node.mods {
+        let repl = soft_deprecated_replacement(md.name.text)
+        if !repl.is_empty() {
+            errors.push(err(md.name.span, "E_SOFT_DEPRECATED",
+                "modifier '.${md.name.text}' is soft-deprecated in SwiftUI/iOS 27; use $repl"))
+        }
+        if child_tb && md.name.text == "role" {
+            errors.push(err(md.name.span, "E_TOOLBAR_ROLE",
+                "do not attach .role(...) inside a toolbar; let native iOS 27 Liquid Glass style toolbar items"))
+        }
+        // SDK 27 @ContentBuilder hazard: .overlay(SomeView(...)) / .background(SomeView(...))
+        if (md.name.text == "overlay" || md.name.text == "background") && md.children.is_empty() && md.args.len() == 1 {
+            let ex = md.args[0].expr
+            if ex.contains("(") && !ex.starts_with("color.") && !ex.starts_with("Color.") && !ex.starts_with(".") {
+                errors.push(err(md.name.span, "E_CONTENT_BUILDER_OVERLOAD",
+                    "use trailing-closure '.${md.name.text} { $ex }' instead of '.${md.name.text}($ex)' to avoid SDK 27 @ContentBuilder ambiguity"))
+            }
+        }
+        let mod_tb = child_tb || md.name.text == "toolbar"
+        for mc in md.children { check_hig_node(mc, mod_tb, child_list, in_nav_stack, mut errors) }
+    }
+
+    for ch in node.children { check_hig_node(ch, child_tb, child_list, in_nav_stack, mut errors) }
+    for ec in node.else_children { check_hig_node(ec, child_tb, child_list, in_nav_stack, mut errors) }
+    for cl in node.extra_closures {
+        for ch in cl.children { check_hig_node(ch, child_tb, child_list, in_nav_stack, mut errors) }
+    }
+}
+
+priv fn contains_back_icon(node: ViewNode) -> bool {
+    if node.kind == "view" && (node.name.text == "Icon" || node.name.text == "Image") {
+        for a in node.args {
+            if a.expr == "icon.back" || a.expr.contains("chevron.left") || a.expr.contains("chevron.backward") {
+                return true
+            }
+        }
+    }
+    for ch in node.children {
+        if contains_back_icon(ch) { return true }
+    }
+    false
+}
+
+priv fn check_sheet_duplicate_cta(body: ViewNode, sheet_name: str, design: DesignTable, mut errors: Vec<Problem>) {
+    let has_confirm_toolbar = has_confirmation_toolbar_item(body)
+    if !has_confirm_toolbar { return }
+    // Structural check: body also has a non-toolbar Button with a filled full-width CTA role
+    // or prominent buttonStyle (.borderedProminent).
+    if has_non_toolbar_primary_button(body, false, design) {
+        errors.push(err(body.name.span, "E_DUPLICATE_SHEET_CTA",
+            "sheet '$sheet_name' has both a .confirmationAction toolbar button and a duplicate bottom primary button; keep a single iOS confirmation action in .toolbar"))
+    }
+}
+
+priv fn has_confirmation_toolbar_item(node: ViewNode) -> bool {
+    if node.kind == "view" && node.name.text == "ToolbarItem" {
+        for a in node.args {
+            if a.label == "placement" && a.expr == ".confirmationAction" { return true }
+        }
+    }
+    for md in node.mods {
+        for mc in md.children { if has_confirmation_toolbar_item(mc) { return true } }
+    }
+    for ch in node.children { if has_confirmation_toolbar_item(ch) { return true } }
+    for ec in node.else_children { if has_confirmation_toolbar_item(ec) { return true } }
+    false
+}
+
+priv fn is_structural_primary_role(role_name: str, design: DesignTable) -> bool {
+    for rr in design.roles.values() {
+        if rr.short_name == role_name || rr.qualified_name == role_name {
+            if (!rr.fill_token.is_empty() && rr.full_width) || rr.button_style == "borderedProminent" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn has_non_toolbar_primary_button(node: ViewNode, in_toolbar: bool, design: DesignTable) -> bool {
+    let tb = in_toolbar || node.name.text == "ToolbarItem" || node.name.text == "ToolbarItemGroup"
+    if !tb && node.kind == "view" && node.name.text == "Button" {
+        for md in node.mods {
+            if md.name.text == "buttonStyle" && md.args.len() == 1 && md.args[0].expr == ".borderedProminent" {
+                return true
+            }
+            if md.name.text == "role" && md.args.len() == 1 {
+                if is_structural_primary_role(md.args[0].expr, design) {
+                    return true
+                }
+            }
+        }
+    }
+    for md in node.mods {
+        let mtb = tb || md.name.text == "toolbar"
+        for mc in md.children { if has_non_toolbar_primary_button(mc, mtb, design) { return true } }
+    }
+    for ch in node.children { if has_non_toolbar_primary_button(ch, tb, design) { return true } }
+    for ec in node.else_children { if has_non_toolbar_primary_button(ec, tb, design) { return true } }
+    for cl in node.extra_closures {
+        for ch in cl.children { if has_non_toolbar_primary_button(ch, tb, design) { return true } }
+    }
+    false
+}

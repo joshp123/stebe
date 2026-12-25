@@ -1,0 +1,280 @@
+namespace stebe
+
+// Canonical `stebe fmt` formatter for Stebe modules, top-level data declarations, and CLI entry.
+
+struct DeclRef {
+    line: u64,
+    col: u64,
+    kind: str,
+    idx: u64,
+}
+
+pub fn format_stebe_source(file: str, src: str) -> str fails { Problem } {
+    let parsed = parse_module_for_fmt(file, src)?
+    let m = parsed.0
+    let comments = parsed.1
+    let w = make_fmt_writer(move comments)
+
+    w.flush_comments_to(m.name.span.line, 0)
+    w.out.push("module ${m.name.text};\n")
+    for pi in m.proto_imports {
+        w.flush_comments_to(pi.span.line, 0)
+        w.out.push("import proto \"${pi.rel_path.text}\";\n")
+    }
+    for imp in m.imports {
+        w.flush_comments_to(imp.span.line, 0)
+        w.out.push("import ${imp.text};\n")
+    }
+
+    let order = collect_decl_order(m)
+    let i = 0u64
+    while i < order.len() {
+        let d = order[i]
+        let prev_is_sample = i > 0 && order[i - 1].kind == "sample"
+        if !(d.kind == "sample" && prev_is_sample) {
+            w.out.push("\n")
+        }
+        emit_decl_ref(mut w, m, d)
+        i += 1
+    }
+    w.flush_remaining_comments(0)
+
+    // Safety invariant: every formatted output must pass strict parsing with explicit ';'.
+    let _ = parse_module(file, w.out)?
+    move w.out
+}
+
+priv fn collect_decl_order(m: StebeModule) -> Vec<DeclRef> {
+    let refs = Vec.new<DeclRef>()
+    let i = 0u64
+    while i < m.sample_imports.len() { refs.push(DeclRef { line: m.sample_imports[i].name.span.line, col: m.sample_imports[i].name.span.column, kind: "sample", idx: i }); i += 1 }
+    i = 0; while i < m.tokens_decls.len() { refs.push(DeclRef { line: m.tokens_decls[i].span.line, col: m.tokens_decls[i].span.column, kind: "tokens", idx: i }); i += 1 }
+    i = 0; while i < m.palettes.len() { refs.push(DeclRef { line: m.palettes[i].name.span.line, col: m.palettes[i].name.span.column, kind: "palette", idx: i }); i += 1 }
+    i = 0; while i < m.roles.len() { refs.push(DeclRef { line: m.roles[i].name.span.line, col: m.roles[i].name.span.column, kind: "role", idx: i }); i += 1 }
+    i = 0; while i < m.copies.len() { refs.push(DeclRef { line: m.copies[i].name.span.line, col: m.copies[i].name.span.column, kind: "copy", idx: i }); i += 1 }
+    i = 0; while i < m.services.len() { refs.push(DeclRef { line: m.services[i].name.span.line, col: m.services[i].name.span.column, kind: "service", idx: i }); i += 1 }
+    i = 0; while i < m.components.len() { refs.push(DeclRef { line: m.components[i].name.span.line, col: m.components[i].name.span.column, kind: "component", idx: i }); i += 1 }
+    i = 0; while i < m.variants.len() { refs.push(DeclRef { line: m.variants[i].name.span.line, col: m.variants[i].name.span.column, kind: "variant", idx: i }); i += 1 }
+    i = 0; while i < m.flows.len() { refs.push(DeclRef { line: m.flows[i].name.span.line, col: m.flows[i].name.span.column, kind: "flow", idx: i }); i += 1 }
+    i = 0; while i < m.apps.len() { refs.push(DeclRef { line: m.apps[i].name.span.line, col: m.apps[i].name.span.column, kind: "app", idx: i }); i += 1 }
+
+    // Insertion sort by (line, col) to preserve exact source declaration order.
+    let n = refs.len()
+    let j = 1u64
+    while j < n {
+        let cur = refs[j].clone()
+        let k = j
+        while k > 0 && (refs[k - 1].line > cur.line || (refs[k - 1].line == cur.line && refs[k - 1].col > cur.col)) {
+            refs[k] = refs[k - 1].clone()
+            k -= 1
+        }
+        refs[k] = move cur
+        j += 1
+    }
+    move refs
+}
+
+priv fn emit_decl_ref(mut w: FmtWriter, m: StebeModule, d: DeclRef) {
+    if d.kind == "sample" {
+        let s = m.sample_imports[d.idx]
+        w.flush_comments_to(s.name.span.line, 0)
+        let ex = if s.exported { "export " } else { "" }
+        w.out.push("${ex}sample ${s.name.text}: ${s.message_name.text} from \"${s.rel_path.text}\";\n")
+    } else if d.kind == "tokens" {
+        fmt_tokens(mut w, m.tokens_decls[d.idx])
+    } else if d.kind == "palette" {
+        fmt_palette(mut w, m.palettes[d.idx])
+    } else if d.kind == "role" {
+        fmt_role(mut w, m.roles[d.idx])
+    } else if d.kind == "copy" {
+        fmt_copy(mut w, m.copies[d.idx])
+    } else if d.kind == "service" {
+        fmt_service(mut w, m.services[d.idx])
+    } else if d.kind == "component" {
+        fmt_component(mut w, m.components[d.idx])
+    } else if d.kind == "variant" {
+        fmt_variant(mut w, m.variants[d.idx])
+    } else if d.kind == "flow" {
+        fmt_flow(mut w, m.flows[d.idx])
+    } else if d.kind == "app" {
+        fmt_app(mut w, m.apps[d.idx])
+    }
+}
+
+priv fn fmt_tokens(mut w: FmtWriter, td: TokensDecl) {
+    w.flush_comments_to(td.span.line, 0)
+    let ex = if td.exported { "export " } else { "" }
+    w.out.push("${ex}tokens {\n")
+    let wrote_group = false
+    if !td.colors.is_empty() {
+        for c in td.colors {
+            w.flush_comments_to(c.name.span.line, 1)
+            if !c.system_name.is_empty() { w.out.push("    color ${c.name.text} ${c.system_name};\n") }
+            else { w.out.push("    color ${c.name.text} ${c.light_hex.text} ${c.dark_hex.text};\n") }
+        }
+        wrote_group = true
+    }
+    if !td.pairs.is_empty() {
+        if wrote_group { w.out.push("\n") }
+        for pr in td.pairs { w.flush_comments_to(pr.span.line, 1); w.out.push("    pair ${pr.fg.text} on ${pr.bg.text};\n") }
+        wrote_group = true
+    }
+    if !td.types.is_empty() {
+        if wrote_group { w.out.push("\n") }
+        for t in td.types {
+            w.flush_comments_to(t.name.span.line, 1)
+            let line = "    type ${t.name.text}"
+            if !t.text_style.is_empty() {
+                line.push(" .${t.text_style}")
+                if t.weight.text != "regular" { line.push(" ${t.weight.text}") }
+            } else {
+                line.push(" ${t.point_size} ${t.weight.text}")
+            }
+            if !t.design.is_empty() { line.push(" ${t.design}") }
+            if t.is_custom { line.push(" custom") }
+            line.push(" rank ${t.rank};\n")
+            w.out.push(line)
+        }
+        wrote_group = true
+    }
+    if !td.spaces.is_empty() {
+        if wrote_group { w.out.push("\n") }
+        for s in td.spaces { w.flush_comments_to(s.name.span.line, 1); w.out.push("    space ${s.name.text} ${s.value};\n") }
+        wrote_group = true
+    }
+    if !td.radii.is_empty() {
+        if wrote_group { w.out.push("\n") }
+        for r in td.radii { w.flush_comments_to(r.name.span.line, 1); w.out.push("    radius ${r.name.text} ${r.value};\n") }
+        wrote_group = true
+    }
+    if !td.hit_targets.is_empty() {
+        if wrote_group { w.out.push("\n") }
+        for h in td.hit_targets { w.flush_comments_to(h.name.span.line, 1); w.out.push("    hitTarget ${h.name.text} ${h.value};\n") }
+        wrote_group = true
+    }
+    if !td.icons.is_empty() {
+        if wrote_group { w.out.push("\n") }
+        for ic in td.icons { w.flush_comments_to(ic.name.span.line, 1); w.out.push("    icon ${ic.name.text} \"${ic.symbol.text}\";\n") }
+    }
+    w.out.push("}\n")
+}
+
+priv fn fmt_palette(mut w: FmtWriter, pal: PaletteDecl) {
+    w.flush_comments_to(pal.name.span.line, 0)
+    let ex = if pal.exported { "export " } else { "" }
+    w.out.push("${ex}palette ${pal.name.text} for ${pal.enum_name.text} {\n")
+    for c in pal.cases {
+        w.flush_comments_to(c.name.span.line, 1)
+        let def = if c.is_default { "default " } else { "" }
+        let fills = if c.fill_dark.text == c.fill_light.text { c.fill_light.text.clone() } else { "${c.fill_light.text} ${c.fill_dark.text}" }
+        let inks = if c.ink_dark.text == c.ink_light.text { c.ink_light.text.clone() } else { "${c.ink_light.text} ${c.ink_dark.text}" }
+        w.out.push("    ${def}case ${c.name.text} fill $fills ink $inks label \"${c.label.text}\";\n")
+    }
+    w.out.push("}\n")
+}
+
+priv fn fmt_role(mut w: FmtWriter, r: RoleDecl) {
+    w.flush_comments_to(r.name.span.line, 0)
+    let ex = if r.exported { "export " } else { "" }
+    w.out.push("${ex}role ${r.name.text} {\n")
+    w.out.push("    type: ${r.type_token.text};\n")
+    if r.color_token is .Some(t) { w.out.push("    color: ${t.text};\n") }
+    if r.fill_token is .Some(t) { w.out.push("    fill: ${t.text};\n") }
+    if r.border_token is .Some(t) { w.out.push("    border: ${t.text};\n") }
+    if r.min_hit_token is .Some(t) { w.out.push("    minHit: ${t.text};\n") }
+    if r.radius_token is .Some(t) { w.out.push("    radius: ${t.text};\n") }
+    if r.pad_h_token is .Some(t) { w.out.push("    padH: ${t.text};\n") }
+    if r.pad_v_token is .Some(t) { w.out.push("    padV: ${t.text};\n") }
+    if !r.shape_kind.is_empty() { w.out.push("    shape: ${r.shape_kind};\n") }
+    if !r.button_style.is_empty() { w.out.push("    buttonStyle: ${r.button_style};\n") }
+    if !r.align_kind.is_empty() { w.out.push("    align: ${r.align_kind};\n") }
+    if r.full_width { w.out.push("    fullWidth: true;\n") }
+    if r.uppercase { w.out.push("    uppercase: true;\n") }
+    if r.tabular { w.out.push("    tabular: true;\n") }
+    if r.strikethrough { w.out.push("    strikethrough: true;\n") }
+    if r.line_limit > 0 { w.out.push("    lineLimit: ${r.line_limit};\n") }
+    w.out.push("}\n")
+}
+
+priv fn fmt_copy(mut w: FmtWriter, cp: CopyDecl) {
+    w.flush_comments_to(cp.name.span.line, 0)
+    let ex = if cp.exported { "export " } else { "" }
+    w.out.push("${ex}copy ${cp.name.text} {\n")
+    for e in cp.entries {
+        w.flush_comments_to(e.key.span.line, 1)
+        w.out.push("    ${e.key.text} = \"${e.text.text}\";\n")
+    }
+    w.out.push("}\n")
+}
+
+priv fn fmt_service(mut w: FmtWriter, s: ServiceDecl) {
+    w.flush_comments_to(s.name.span.line, 0)
+    let ex = if s.exported { "export " } else { "" }
+    w.out.push("${ex}service ${s.name.text} {\n")
+    for m in s.methods {
+        w.flush_comments_to(m.name.span.line, 1)
+        let ps = Vec.new<str>()
+        for p in m.params { ps.push("${p.name.text}: ${p.ty}") }
+        let line = "    ${m.name.text}(${std.text.join(ps, ", ")})"
+        if m.is_async { line.push(" async") }
+        if m.is_throws { line.push(" throws") }
+        line.push(" -> ${m.return_ty};\n")
+        w.out.push(line)
+    }
+    w.out.push("}\n")
+}
+
+pub fn run_fmt_command(target: str, check_only: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { ProblemList, std.sys.IoError, std.Malformed } {
+    let files = Vec.new<str>()
+    if target.ends_with(".stebe") {
+        files.push(target.clone())
+    } else {
+        let entries = std.sys.Fs.list(target)?
+        let names = Vec.new<str>()
+        for e in entries {
+            if e.name.ends_with(".stebe") { names.push(e.name.clone()) }
+        }
+        names.sort()
+        for nm in names { files.push(std.path.join(target, nm)) }
+    }
+    if files.is_empty() {
+        let one = Vec.new<Problem>()
+        one.push(err(span_of(target, 1, 1), "E_NO_FILES", "no .stebe files found in '$target'"))
+        fail ProblemList { items: move one }
+    }
+    let errs = Vec.new<Problem>()
+    let dirty = Vec.new<str>()
+    let changed = 0u64
+    for path in files {
+        let original = std.sys.Fs.read_text(path)?
+        let fmt_opt: Option<str> = try {
+            .Some(format_stebe_source(path, original)?)
+        } catch {
+            Problem { at, code, message, fix } => {
+                errs.push(Problem { at, code, message, fix })
+                .None
+            }
+        }
+        if fmt_opt is .Some(formatted) {
+            if formatted != original {
+                if check_only {
+                    dirty.push(path.clone())
+                } else {
+                    std.sys.write_text(path, formatted)?
+                    changed += 1
+                }
+            }
+        }
+    }
+    if !errs.is_empty() { fail ProblemList { items: move errs } }
+    if check_only {
+        if !dirty.is_empty() {
+            for p in dirty { std.sys.Stdio.eprintln(p) }
+            return 1
+        }
+        std.sys.Stdio.write_out("OK (${files.len()} files formatted)\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out("Formatted $changed/${files.len()} files\n")?
+    0
+}

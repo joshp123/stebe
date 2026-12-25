@@ -1,0 +1,223 @@
+namespace stebe
+
+pub fn parse_module(file: str, src: str) -> StebeModule fails { Problem } {
+    parse_module_inner(file, src, false)?.0
+}
+
+pub fn parse_module_for_fmt(file: str, src: str) -> (StebeModule, Vec<Comment>) fails { Problem } {
+    parse_module_inner(file, src, true)?
+}
+
+priv fn parse_module_inner(file: str, src: str, for_fmt: bool) -> (StebeModule, Vec<Comment>) fails { Problem } {
+    let lexed = lex_source(file, src)?
+    let comments = move lexed.comments
+    let p = if for_fmt { make_fmt_parser(file, move lexed.tokens) } else { make_parser(file, move lexed.tokens) }
+
+    p.expect("module")?
+    let mod_name = p.expect_ident()?
+    p.expect_semi()?
+    let imports = Vec.new<Token>()
+    let proto_imports = Vec.new<ProtoImportDecl>()
+    let sample_imports = Vec.new<SampleImportDecl>()
+    let tokens_decls = Vec.new<TokensDecl>()
+    let palettes = Vec.new<PaletteDecl>()
+    let roles = Vec.new<RoleDecl>()
+    let copies = Vec.new<CopyDecl>()
+    let services = Vec.new<ServiceDecl>()
+    let components = Vec.new<ComponentDecl>()
+    let variants = Vec.new<VariantDecl>()
+    let flows = Vec.new<FlowDecl>()
+    let apps = Vec.new<AppDecl>()
+
+    while p.eat("import") {
+        if p.eat("proto") {
+            let pt = p.at()
+            if pt.kind != TokenKind.StringLit {
+                fail err(pt.span, "E_PARSE", "import proto expects a quoted .proto path")
+            }
+            p.pos += 1
+            p.expect_semi()?
+            proto_imports.push(ProtoImportDecl { rel_path: pt.clone(), span: pt.span })
+        } else {
+            let imp = p.expect_ident()?
+            p.expect_semi()?
+            imports.push(move imp)
+        }
+    }
+
+    while p.at().kind != TokenKind.Eof {
+        if p.at().text == ";" {
+            p.reject_block_semi()?
+            continue
+        }
+        let exported = p.eat("export")
+        let kw = p.expect_ident()?
+        if kw.text == "tokens" {
+            tokens_decls.push(p.parse_tokens(exported, kw.span)?)
+        } else if kw.text == "palette" {
+            palettes.push(p.parse_palette(exported)?)
+        } else if kw.text == "role" {
+            roles.push(p.parse_role(exported)?)
+        } else if kw.text == "copy" {
+            copies.push(p.parse_copy(exported)?)
+        } else if kw.text == "service" {
+            services.push(p.parse_service(exported)?)
+        } else if kw.text == "schema" {
+            fail err_fix(
+                kw.span,
+                "E_OLD_SYNTAX",
+                "legacy 'schema' declaration has been removed",
+                "declare domain types in a .proto file and import it with `import proto \"file.proto\";`",
+            )
+        } else if kw.text == "world" {
+            fail err_fix(
+                kw.span,
+                "E_OLD_SYNTAX",
+                "legacy 'world <name>: <Type> { ... }' literal has been removed",
+                "use `.textproto` samples (`export sample <name>: <Message> from \"file.textproto\";`) and `provide live` / `provide preview`",
+            )
+        } else if kw.text == "sample" {
+            let sname = p.expect_ident()?
+            p.expect(":")?
+            let mname = p.expect_ident()?
+            p.expect("from")?
+            let st = p.at()
+            if st.kind != TokenKind.StringLit {
+                fail err(st.span, "E_PARSE", "sample '${sname.text}' expects a quoted .textproto path after 'from'")
+            }
+            p.pos += 1
+            p.expect_semi()?
+            sample_imports.push(SampleImportDecl {
+                exported, name: move sname, message_name: move mname, rel_path: move st,
+            })
+        } else if kw.text == "native" {
+            fail err_fix(
+                kw.span,
+                "E_NATIVE_VIEW_REMOVED",
+                "native UI escape hatch ('native view' / 'native component') has been removed",
+                "build the view in pure Stebe using first-class primitives (palette, Slider, Picker, Toggle, DatePicker, ProgressView, SegmentedRing, Circle, Capsule, RoundedRectangle)",
+            )
+        } else if kw.text == "component" {
+            components.push(p.parse_component(exported, false)?)
+        } else if kw.text == "sheet" {
+            components.push(p.parse_component(exported, true)?)
+        } else if kw.text == "variant" {
+            variants.push(p.parse_variant(exported)?)
+        } else if kw.text == "flow" {
+            flows.push(p.parse_flow(exported)?)
+        } else if kw.text == "app" {
+            apps.push(p.parse_app()?)
+        } else {
+            fail err(kw.span, "E_PARSE", "unexpected declaration '${kw.text}' in module '${mod_name.text}'")
+        }
+    }
+
+    (StebeModule {
+        name: move mod_name,
+        file_path: file.clone(),
+        line_count: lexed.line_count,
+        imports: move imports,
+        proto_imports: move proto_imports,
+        sample_imports: move sample_imports,
+        proto_files: Vec.new<ProtoSchemaFile>(),
+        sample_files: Vec.new<ParsedSampleFile>(),
+        tokens_decls: move tokens_decls,
+        palettes: move palettes,
+        roles: move roles,
+        copies: move copies,
+        services: move services,
+        components: move components,
+        variants: move variants,
+        flows: move flows,
+        apps: move apps,
+    }, move comments)
+}
+
+pub fn Parser.parse_local_var(mut p: Parser) -> LocalVarDecl fails { Problem } {
+    let lname = p.expect_ident()?
+    p.expect(":")?
+    let ty = p.parse_type_name()?
+    p.expect("=")?
+    let t = p.at()
+    let init_expr = ""
+    if t.kind == TokenKind.StringLit {
+        p.pos += 1
+        init_expr = "\"${t.text}\""
+    } else if t.kind == TokenKind.Number {
+        p.pos += 1
+        init_expr = t.text
+    } else if t.kind == TokenKind.Ident && (t.text == "true" || t.text == "false") {
+        p.pos += 1
+        init_expr = t.text
+    } else {
+        init_expr = p.parse_dotted_path()?.0
+    }
+    p.expect_semi()?
+    LocalVarDecl { name: move lname, ty: move ty, init_expr: move init_expr }
+}
+
+priv fn Parser.parse_component(mut p: Parser, exported: bool, is_sheet: bool) -> ComponentDecl fails { Problem } {
+    let name = p.expect_ident()?
+    let params = p.parse_params()?
+    let slots = Vec.new<Token>()
+    if p.eat("requires") {
+        p.expect("{")?
+        while !p.eat("}") {
+            p.expect("slot")?
+            slots.push(p.expect_ident()?)
+            p.expect_semi()?
+        }
+    }
+    p.expect("{")?
+    let locals = Vec.new<LocalVarDecl>()
+    while p.eat("local") {
+        locals.push(p.parse_local_var()?)
+    }
+    let body = p.parse_view_node(0)?
+    p.expect("}")?
+    ComponentDecl {
+        exported, is_sheet, name: move name, params: move params,
+        locals: move locals, required_slots: move slots, body: move body,
+    }
+}
+
+priv fn Parser.parse_variant(mut p: Parser, exported: bool) -> VariantDecl fails { Problem } {
+    let name = p.expect_ident()?
+    p.expect("of")?
+    let target = p.expect_ident()?
+    let demoted = Vec.new<Token>()
+    while p.eat("demote") {
+        demoted.push(p.expect_ident()?)
+        p.expect("to")?
+        p.expect("menu")?
+    }
+    p.expect("{")?
+    let dummy = Token { kind: TokenKind.Ident, text: "", span: name.span.clone() }
+    let empty_view = ViewNode {
+        kind: "view", name: dummy.clone(), slot_name: "", let_name: "", let_expr: "", loop_item: "", loop_source: "",
+        peer_collection: "", peer_axis: "fillRow", peer_role: dummy.clone(), peer_action: dummy.clone(),
+        args: Vec.new<ViewArg>(), children: Vec.new<ViewNode>(), else_children: Vec.new<ViewNode>(),
+        extra_closures: Vec.new<NamedClosure>(), mods: Vec.new<ModifierCall>(), has_block: false,
+    }
+    if p.at().text == "view" {
+        let fviews = Vec.new<StateViewDecl>()
+        while !p.eat("}") {
+            p.expect("view")?
+            let sname = p.expect_ident()?
+            p.expect("{")?
+            let vbody = p.parse_view_node(0)?
+            p.expect("}")?
+            fviews.push(StateViewDecl { state_name: move sname, body: move vbody })
+        }
+        return VariantDecl {
+            exported, name: move name, target_name: move target, is_flow_variant: true,
+            demoted_slots: move demoted, body: move empty_view, flow_views: move fviews,
+        }
+    }
+    let body = p.parse_view_node(0)?
+    p.expect("}")?
+    VariantDecl {
+        exported, name: move name, target_name: move target, is_flow_variant: false,
+        demoted_slots: move demoted, body: move body, flow_views: Vec.new<StateViewDecl>(),
+    }
+}

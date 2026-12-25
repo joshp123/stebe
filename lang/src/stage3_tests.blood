@@ -1,0 +1,277 @@
+namespace stebe
+
+// Stage 3 tests: explicit semicolons (E_MISSING_SEMICOLON / E_UNEXPECTED_SEMICOLON),
+// canonical `stebe fmt` idempotency & comment preservation, structural E_DUPLICATE_SHEET_CTA,
+// explicit `on fail` enforcement, and E_OLD_SYNTAX on legacy `app { world ... }`.
+
+test "stage3: rejects missing semicolons with E_MISSING_SEMICOLON and actionable stebe fmt fix" {
+    let missing_mod = "module NoSemi\n"
+    let p1 = try { let _ = parse_module("NoSemi.stebe", missing_mod)?; "" } catch {
+        Problem { at, code, message, fix } => format_problem(Problem { at, code, message, fix })
+    }
+    assert p1.contains("error[E_MISSING_SEMICOLON]")
+    assert p1.contains("add ';' at the end of the statement or run 'stebe fmt'")
+
+    let missing_leaf = r#"module MissingLeaf;
+import DesignSystem;
+export component BadLeaf(title: String) {
+    VStack {
+        Text(title).role(pageTitle)
+    }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("MissingLeaf.stebe", missing_leaf)]).contains("E_MISSING_SEMICOLON")
+
+    let missing_chain = r#"module MissingChain;
+import DesignSystem;
+export component BadChain(title: String) {
+    VStack {
+        Text(title).role(pageTitle);
+    }
+    .padding(space.standard)
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("MissingChain.stebe", missing_chain)]).contains("E_MISSING_SEMICOLON")
+
+    let missing_role = "module MissingRole;\nimport DesignSystem;\nexport role badRole { type: cardTitle }\n"
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("MissingRole.stebe", missing_role)]).contains("E_MISSING_SEMICOLON")
+
+    let missing_action_semi = r#"module MissingAct;
+import DesignSystem;
+export copy ActCopy { go = "Go"; }
+export flow ActFlow {
+    state a;
+    state b;
+    action go from a { become b }
+    view a { Button(ActCopy.go, action: go); }
+    view b { Text(ActCopy.go).role(pageTitle); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("MissingAct.stebe", missing_action_semi)]).contains("E_MISSING_SEMICOLON")
+}
+
+test "stage3: rejects stray semicolons after block constructs and between '}' and '.modifier'" {
+    let block_semi = r#"module BlockSemi;
+import DesignSystem;
+export component BadBlock(title: String) {
+    VStack {
+        Text(title).role(pageTitle);
+    };
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BlockSemi.stebe", block_semi)]).contains("E_UNEXPECTED_SEMICOLON")
+
+    let between_mod = r#"module SemiBeforeMod;
+import DesignSystem;
+export component BadMod(title: String) {
+    VStack {
+        Text(title).role(pageTitle);
+    };
+    .padding(space.standard);
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("SemiBeforeMod.stebe", between_mod)]).contains("E_UNEXPECTED_SEMICOLON")
+
+    let top_semi = "module TopSemi;\nexport copy GoodCopy { ok = \"OK\"; };\n"
+    assert compile_error([("TopSemi.stebe", top_semi)]).contains("E_UNEXPECTED_SEMICOLON")
+}
+
+test "stage3: stebe fmt inserts semicolons, preserves tokens/raw/comments, and is idempotent" {
+    let messy = r#"// Top file comment
+module   MessyMod
+import DesignSystem
+export copy MessyCopy {
+  title = "Hello",
+    save = "Save"
+};
+export component MessyCard(title: String, onSave: effect()) requires {
+  slot header
+} {
+    local count: Int = 0
+  // Inside component
+    VStack(spacing: space.standard) {
+        slot header {
+          Text(MessyCopy.title).role(pageTitle)
+        }
+        Button(MessyCopy.save, action: onSave)
+          .padding(space.tight)
+          .frame(height: raw(44))
+    }
+      .background(color.elevated)
+      .clipShape(RoundedRectangle(cornerRadius: radius.card, style: .continuous))
+}
+"#
+    let pass1 = format_stebe_source("MessyMod.stebe", messy)?
+    let pass2 = format_stebe_source("MessyMod.stebe", pass1)?
+    assert pass1 == pass2
+    assert pass1.contains("// Top file comment\nmodule MessyMod;\n")
+    assert pass1.contains("// Inside component\n")
+    assert pass1.contains("    title = \"Hello\";\n")
+    assert pass1.contains("    slot header;\n")
+    assert pass1.contains("    local count: Int = 0;\n")
+    assert pass1.contains("        .frame(height: raw(44));\n")
+    assert pass1.contains("    .clipShape(RoundedRectangle(cornerRadius: radius.card, style: .continuous));\n")
+    assert !pass1.contains("StebeRadius.")
+    assert !pass1.contains("};")
+
+    // Formatted output must pass full strict compilation!
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("MessyMod.stebe", pass1)?)
+    let _ = compile_modules(move mods)?
+}
+
+test "stage3: structural E_DUPLICATE_SHEET_CTA uses role fill+fullWidth and borderedProminent, not role names" {
+    let extra_roles = r#"module SheetRoles;
+import DesignSystem;
+export role bananaFooter {
+    type: cardTitle;
+    color: onAccent;
+    fill: accent;
+    fullWidth: true;
+}
+export role primaryLink {
+    type: cardTitle;
+    color: accent;
+}
+export copy SheetCopy {
+    title = "Edit";
+    save = "Save";
+    cancel = "Cancel";
+    other = "Continue";
+}
+"#
+    // 1. Non-suggestive role name `bananaFooter` with fill + fullWidth -> REJECTED.
+    let bad_role_sheet = r#"module BadSheetRole;
+import DesignSystem;
+import SheetRoles;
+export sheet EditItemSheet(onSave: effect()) {
+    NavigationStack {
+        VStack {
+            Text(SheetCopy.title).role(pageTitle);
+            Button(SheetCopy.other, action: onSave).role(bananaFooter);
+        }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) { Button(SheetCopy.save, action: onSave, dismiss); }
+        }
+    }
+}
+"#
+    assert compile_error([
+        ("DesignSystem.stebe", base_design_module()),
+        ("SheetRoles.stebe", extra_roles.clone()),
+        ("BadSheetRole.stebe", bad_role_sheet),
+    ]).contains("E_DUPLICATE_SHEET_CTA")
+
+    // 2. `.buttonStyle(.borderedProminent)` in body alongside `.confirmationAction` -> REJECTED.
+    let bad_style_sheet = r#"module BadSheetStyle;
+import DesignSystem;
+import SheetRoles;
+export sheet EditItemSheet(onSave: effect()) {
+    NavigationStack {
+        VStack {
+            Text(SheetCopy.title).role(pageTitle);
+            Button(SheetCopy.other, action: onSave).buttonStyle(.borderedProminent);
+        }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) { Button(SheetCopy.save, action: onSave, dismiss); }
+        }
+    }
+}
+"#
+    assert compile_error([
+        ("DesignSystem.stebe", base_design_module()),
+        ("SheetRoles.stebe", extra_roles.clone()),
+        ("BadSheetStyle.stebe", bad_style_sheet),
+    ]).contains("E_DUPLICATE_SHEET_CTA")
+
+    // 3. Role named `primaryLink` WITHOUT fill/fullWidth -> ALLOWED (proves no name-matching heuristic!).
+    let ok_link_sheet = r#"module OkSheetLink;
+import DesignSystem;
+import SheetRoles;
+export sheet EditItemSheet(onSave: effect()) {
+    NavigationStack {
+        VStack {
+            Text(SheetCopy.title).role(pageTitle);
+            Button(SheetCopy.other, action: onSave).role(primaryLink);
+        }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) { Button(SheetCopy.save, action: onSave, dismiss); }
+        }
+    }
+}
+"#
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("SheetRoles.stebe", extra_roles)?)
+    mods.push(parse_module("OkSheetLink.stebe", ok_link_sheet)?)
+    let _ = compile_modules(move mods)?
+}
+
+test "stage3: requires explicit 'on fail' for declared failures and rejects legacy app { world ... }" {
+    // Omitting `fail` on a declared failure arm is rejected with E_UNHANDLED_FAILURE.
+    let missing_fail_kw = r#"module MissingFailKw;
+import DesignSystem;
+export copy FailCopy { go = "Go"; wait = "Wait"; err = "Err"; }
+export flow FailFlow {
+    state idle;
+    state loading;
+    state failed;
+    request fetch from idle -> loading fails { ioError } {
+        on .ok -> become idle;
+        on .ioError -> become failed;
+    }
+    view idle { Button(FailCopy.go, action: fetch).role(primaryCta); }
+    view loading { Text(FailCopy.wait).role(pageTitle); }
+    view failed { Text(FailCopy.err).role(pageTitle); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("MissingFailKw.stebe", missing_fail_kw)]).contains("E_UNHANDLED_FAILURE")
+
+    // Default fix for E_UNHANDLED_FAILURE aligns with `on fail .<failure>`.
+    let default_diag = format_problem(err(span_of("F.stebe", 1, 1), "E_UNHANDLED_FAILURE", "unhandled"))
+    assert default_diag.contains("on fail .<failure>")
+
+    // Legacy `app { world ... }` is rejected with E_OLD_SYNTAX pointing to provide live/preview.
+    let legacy_app_world = r#"module LegacyApp;
+app DemoApp {
+    world w = DemoStore.sample;
+}
+"#
+    let aw_diag = try { let _ = parse_module("LegacyApp.stebe", legacy_app_world)?; "" } catch {
+        Problem { at, code, message, fix } => format_problem(Problem { at, code, message, fix })
+    }
+    assert aw_diag.contains("error[E_OLD_SYNTAX]")
+    assert aw_diag.contains("provide live")
+    assert aw_diag.contains("provide preview")
+}
+
+test "stage3: recognizes required slots placed inside named closures (e.g. ContentUnavailableView)" {
+    let mod = r#"module NamedClosureSlots;
+import DesignSystem;
+export copy ErrCopy {
+    title = "Failed";
+    retry = "Retry";
+}
+export component ErrorStateCard(message: String, onRetry: effect()) requires {
+    slot errorBody;
+    slot retryAction;
+} {
+    ContentUnavailableView {
+        Text(ErrCopy.title).role(pageTitle);
+    } description: {
+        slot errorBody {
+            Text(message).role(pageTitle);
+        }
+    } actions: {
+        slot retryAction {
+            Button(ErrCopy.retry, action: onRetry).buttonStyle(.borderedProminent);
+        }
+    }
+}
+"#
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("NamedClosureSlots.stebe", mod)?)
+    let _ = compile_modules(move mods)?
+}

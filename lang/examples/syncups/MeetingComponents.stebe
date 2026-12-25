@@ -1,0 +1,56 @@
+module MeetingComponents;
+import DesignSystem;
+import CopyDeck;
+import SchemaAndWorld;
+
+export component MeetingProgressBar(progress: Double, theme: SyncUpTheme) requires {
+    slot track;
+    slot indicator;
+} {
+    ZStack {
+        slot track {
+            RoundedRectangle(cornerRadius: radius.progressTrack)
+                .fill(theme.paletteInk)
+                .frame(height: raw(20));
+        }
+        slot indicator {
+            ProgressView(value: progress)
+                .tint(theme.paletteFill)
+                .frame(height: raw(12))
+                .padding(.horizontal);
+        }
+    }
+}
+
+export component SpeakerRingView(
+    speakerName: String,
+    completedSegments: Int,
+    totalSegments: Int,
+    theme: SyncUpTheme,
+) requires {
+    slot progressRing;
+    slot speakerLabel;
+} {
+    slot progressRing {
+        SegmentedRing(
+            completed: completedSegments,
+            total: totalSegments,
+            lineWidth: raw(12),
+            trackColor: theme.paletteInk,
+            progressColor: theme.paletteFill,
+        )
+            .overlay {
+                slot speakerLabel {
+                    VStack(spacing: space.xs) {
+                        Text(speakerName).role(speakerTitle);
+                        Text(SyncCopy.isSpeaking).role(cardMeta);
+                        Icon(icon.mic)
+                            .role(speakerMicIcon)
+                            .padding(.top, space.standard);
+                    }
+                    .foregroundStyle(theme.paletteInk);
+                }
+            }
+            .padding(.horizontal, space.standard);
+    }
+}

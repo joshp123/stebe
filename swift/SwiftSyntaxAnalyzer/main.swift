@@ -1358,6 +1358,23 @@ final class StebeSwiftInstrumenter: SyntaxRewriter {
                         return ExprSyntax(callCopy)
                     }
                 }
+                // Shape C: `Button(action: { ... }) { ... }` or `Button("Title", action: { ... })`
+                else if let actionIdx = Array(rewritten.arguments).firstIndex(where: { $0.label?.text == "action" }) {
+                    var newArgs = Array(rewritten.arguments)
+                    let origExpr = newArgs[actionIdx].expression
+                    let wrappedSource: String
+                    if origExpr.is(ClosureExprSyntax.self) {
+                        wrappedSource = "_StebeProbe.action(\"\(siteId)\", kind: \"context_menu_item\", label: \"\(labelGuess)\") \(origExpr.trimmedDescription)"
+                    } else {
+                        wrappedSource = "_StebeProbe.action(\"\(siteId)\", kind: \"context_menu_item\", label: \"\(labelGuess)\") { (\(origExpr.trimmedDescription))() }"
+                    }
+                    if let parsedExpr = Parser.parse(source: wrappedSource).statements.first?.item.as(ExprSyntax.self) {
+                        newArgs[actionIdx].expression = parsedExpr
+                        var callCopy = rewritten
+                        callCopy.arguments = LabeledExprListSyntax(newArgs)
+                        return ExprSyntax(callCopy)
+                    }
+                }
             } else if let actionClosure = node.trailingClosure,
                       actionClosure.signature?.parameterClause == nil,
                       !node.arguments.contains(where: { $0.label?.text == "action" }),
@@ -1382,12 +1399,26 @@ final class StebeSwiftInstrumenter: SyntaxRewriter {
     }
 
     private static func guessButtonLabel(in call: FunctionCallExprSyntax) -> String {
-        if let first = call.arguments.first {
-            let txt = first.expression.trimmedDescription
+        for arg in call.arguments where arg.label?.text != "action" && arg.label?.text != "role" {
+            let txt = arg.expression.trimmedDescription
             if txt.hasPrefix("\"") && txt.hasSuffix("\"") && txt.count >= 2 {
                 return String(txt.dropFirst().dropLast())
             }
-            return txt
+            if !txt.isEmpty {
+                return txt
+            }
+        }
+        let hasExplicitAction = call.arguments.contains(where: { $0.label?.text == "action" })
+        if hasExplicitAction, let labelClosure = call.trailingClosure {
+            let desc = labelClosure.statements.trimmedDescription
+            if let r1 = desc.firstIndex(of: "\""), let r2 = desc[desc.index(after: r1)...].firstIndex(of: "\"") {
+                return String(desc[desc.index(after: r1)..<r2])
+            }
+            if let openP = desc.firstIndex(of: "("), let commaOrClose = desc[desc.index(after: openP)...].firstIndex(where: { $0 == "," || $0 == ")" }) {
+                let candidate = String(desc[desc.index(after: openP)..<commaOrClose]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !candidate.isEmpty { return candidate }
+            }
+            return desc
         }
         for extra in call.additionalTrailingClosures where extra.label.text == "label" {
             let desc = extra.closure.statements.trimmedDescription

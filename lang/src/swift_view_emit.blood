@@ -1,0 +1,330 @@
+namespace stebe
+
+fn indent(level: u64) -> str {
+    let s = ""
+    let i = 0u64
+    while i < level { s.push("    "); i += 1 }
+    move s
+}
+
+pub fn map_token_expr(expr: str) -> str {
+    if expr.starts_with("color.") { return "StebeColor.${swift_ident(expr[6..expr.len()].clone())}" }
+    if expr.starts_with("space.") { return "StebeSpace.${swift_ident(expr[6..expr.len()].clone())}" }
+    if expr.starts_with("radius.") { return "StebeRadius.${swift_ident(expr[7..expr.len()].clone())}" }
+    if expr.starts_with("hitTarget.") { return "StebeHitTarget.${swift_ident(expr[10..expr.len()].clone())}" }
+    if expr.starts_with("icon.") { return "StebeIcon.${swift_ident(expr[5..expr.len()].clone())}" }
+    expr.clone()
+}
+
+pub fn view_uses_dismiss(node: ViewNode) -> bool {
+    for a in node.args {
+        if a.is_action && (a.action_target == "dismiss" || a.action_dismiss) { return true }
+    }
+    for md in node.mods {
+        for mc in md.children { if view_uses_dismiss(mc) { return true } }
+    }
+    for ch in node.children { if view_uses_dismiss(ch) { return true } }
+    for ec in node.else_children { if view_uses_dismiss(ec) { return true } }
+    for cl in node.extra_closures {
+        for ch in cl.children { if view_uses_dismiss(ch) { return true } }
+    }
+    false
+}
+
+pub struct ViewEmitCtx {
+    in_flow: bool,
+    in_toolbar: bool,
+    flow_acts: Set<str>,
+    push_routes: Map<str, str>,
+}
+
+pub fn emit_view_swift(node: ViewNode, lvl: u64, in_flow: bool, flow_acts: Set<str>, push_routes: Map<str, str>, mut out: str) {
+    let ctx = ViewEmitCtx { in_flow, in_toolbar: false, flow_acts: flow_acts.clone(), push_routes: push_routes.clone() }
+    emit_view_node(node, lvl, ctx, mut out)
+}
+
+priv fn emit_view_node(node: ViewNode, lvl: u64, ctx: ViewEmitCtx, mut out: str) {
+    let pad = indent(lvl)
+    let child_ctx = ViewEmitCtx {
+        in_flow: ctx.in_flow,
+        in_toolbar: ctx.in_toolbar || node.name.text == "ToolbarItem" || node.name.text == "ToolbarItemGroup",
+        flow_acts: ctx.flow_acts.clone(),
+        push_routes: ctx.push_routes.clone(),
+    }
+    if node.kind == "slot" {
+        out.push("${pad}// slot: ${node.slot_name}\n")
+        for ch in node.children { emit_view_node(ch, lvl, child_ctx, mut out) }
+        return
+    }
+    if node.kind == "when" || node.kind == "unless" {
+        if !node.let_name.is_empty() {
+            out.push("${pad}if let ${node.let_name} = ${map_token_expr(node.let_expr)} {\n")
+        } else {
+            let cond = if !node.args.is_empty() { map_token_expr(node.args[0].expr) } else { "true" }
+            let expr = if node.kind == "unless" { "!($cond)" } else { cond }
+            out.push("${pad}if $expr {\n")
+        }
+        for ch in node.children { emit_view_node(ch, lvl + 1, child_ctx, mut out) }
+        if !node.else_children.is_empty() {
+            out.push("${pad}} else {\n")
+            for ec in node.else_children { emit_view_node(ec, lvl + 1, child_ctx, mut out) }
+        }
+        out.push("${pad}}\n")
+        return
+    }
+    if node.kind == "foreach" {
+        out.push("${pad}ForEach(${node.loop_source}) { ${node.loop_item} in\n")
+        for ch in node.children { emit_view_node(ch, lvl + 1, child_ctx, mut out) }
+        out.push("${pad}}")
+        emit_mods_swift(node.mods, lvl, child_ctx, mut out)
+        out.push("\n")
+        return
+    }
+    if node.kind == "peerChoices" {
+        let act = if ctx.in_flow { "trigger_${node.peer_action.text}" } else { node.peer_action.text }
+        let stack = if node.peer_axis == "vertical" { "VStack(spacing: 10)" } else { "HStack(spacing: 8)" }
+        let expand = if node.peer_axis == "fillRow" { "\n${pad}                .frame(maxWidth: .infinity)" } else { "" }
+        out.push("${pad}$stack {\n")
+        out.push("${pad}    ForEach(${node.peer_collection}) { choice in\n")
+        out.push("${pad}        Button(action: { $act(choice) }) {\n")
+        out.push("${pad}            Text(choice.title)$expand\n")
+        out.push("${pad}                .modifier(StebeRole_${node.peer_role.text}())\n")
+        out.push("${pad}        }\n")
+        out.push("${pad}        .buttonStyle(.plain)\n")
+        out.push("${pad}    }\n")
+        out.push("${pad}}")
+        emit_mods_swift(node.mods, lvl, child_ctx, mut out)
+        out.push("\n")
+        return
+    }
+
+    if node.kind == "view" && node.name.text == "Icon" && node.args.len() == 1 {
+        let sym = map_token_expr(node.args[0].expr)
+        out.push("${pad}Image(systemName: $sym)")
+        emit_mods_swift(node.mods, lvl, child_ctx, mut out)
+        out.push("\n")
+        return
+    }
+
+    // Native NavigationLink(to: pushAction(item)) -> NavigationLink(value: Route.target(item))
+    if node.kind == "view" && node.name.text == "NavigationLink" && node.args.len() == 1 && node.args[0].label == "to" {
+        let a = node.args[0]
+        let rval = resolve_nav_route_expr(a.expr, ctx.push_routes)
+        out.push("${pad}NavigationLink(value: $rval)")
+        if !node.children.is_empty() {
+            out.push(" {\n")
+            for ch in node.children { emit_view_node(ch, lvl + 1, child_ctx, mut out) }
+            out.push("${pad}}")
+        }
+        emit_mods_swift(node.mods, lvl, child_ctx, mut out)
+        out.push("\n")
+        return
+    }
+
+    if node.kind == "view" && node.name.text == "SegmentedRing" {
+        emit_segmented_ring_swift(node, pad, mut out)
+        emit_mods_swift(node.mods, lvl, child_ctx, mut out)
+        out.push("\n")
+        return
+    }
+
+    if node.kind == "view" && node.name.text == "LazyVGrid" {
+        let cols = "2"
+        let sp = "12"
+        for a in node.args {
+            if a.label == "columns" { cols = a.expr.clone() }
+            if a.label == "spacing" { sp = map_token_expr(a.expr) }
+        }
+        out.push("${pad}LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: $sp), count: $cols), spacing: $sp) {\n")
+        for ch in node.children { emit_view_node(ch, lvl + 1, child_ctx, mut out) }
+        out.push("${pad}}")
+        emit_mods_swift(node.mods, lvl, child_ctx, mut out)
+        out.push("\n")
+        return
+    }
+
+    let rendered_args = Vec.new<str>()
+    let has_role_mod = for md in node.mods { if md.name.text == "role" { break true } } else { false }
+    let is_button_with_title_and_role = node.name.text == "Button" && node.children.is_empty() && has_role_mod && !ctx.in_toolbar
+
+    if is_button_with_title_and_role {
+        let title_expr = ""
+        let act_stmt = ""
+        let role_name = ""
+        let extra_btn_args = Vec.new<str>()
+        for a in node.args {
+            if a.is_action {
+                act_stmt = format_action_stmt(a, ctx.in_flow)
+            } else if a.label.is_empty() {
+                title_expr = map_token_expr(a.expr)
+            } else {
+                extra_btn_args.push("${a.label}: ${map_token_expr(a.expr)}")
+            }
+        }
+        extra_btn_args.push("action: { $act_stmt }")
+        for md in node.mods {
+            if md.name.text == "role" && md.args.len() == 1 { role_name = md.args[0].expr.clone() }
+        }
+        out.push("${pad}Button(${std.text.join(extra_btn_args, ", ")}) {\n")
+        out.push("${pad}    Text($title_expr).modifier(StebeRole_$role_name())\n")
+        out.push("${pad}}")
+        for md in node.mods {
+            if md.name.text == "role" { continue }
+            emit_single_mod_swift(md, lvl, child_ctx, mut out)
+        }
+        out.push("\n")
+        return
+    }
+
+    let progress_has_total = node.name.text == "ProgressView" && for a in node.args { if a.label == "total" { break true } } else { false }
+    for a in node.args {
+        if a.is_action {
+            let call_stmt = format_action_stmt(a, ctx.in_flow)
+            rendered_args.push("action: { $call_stmt }")
+        } else {
+            let val = if ctx.in_flow && ctx.flow_acts.contains(a.expr) { "trigger_${a.expr}" } else { map_token_expr(a.expr) }
+            if node.name.text == "Slider" && a.label == "value" {
+                val = "stebeSliderBinding($val)"
+            } else if node.name.text == "ProgressView" && a.label == "value" && !progress_has_total {
+                val = "min(max(Double($val), 0.0), 1.0)"
+            }
+            let lbl = if node.name.text == "Label" && a.label == "icon" { "systemImage" } else { a.label.clone() }
+            if lbl.is_empty() { rendered_args.push(move val) }
+            else { rendered_args.push("$lbl: $val") }
+        }
+    }
+    if node.name.text.starts_with("Color.") && rendered_args.is_empty() {
+        out.push("${pad}${node.name.text}")
+    } else {
+        out.push("${pad}${node.name.text}(${std.text.join(rendered_args, ", ")})")
+    }
+    if !node.children.is_empty() {
+        out.push(" {\n")
+        for ch in node.children { emit_view_node(ch, lvl + 1, child_ctx, mut out) }
+        out.push("${pad}}")
+        for cl in node.extra_closures {
+            out.push(" ${cl.label}: {\n")
+            for ch in cl.children { emit_view_node(ch, lvl + 1, child_ctx, mut out) }
+            out.push("${pad}}")
+        }
+    }
+    emit_mods_swift(node.mods, lvl, child_ctx, mut out)
+    out.push("\n")
+}
+
+priv fn resolve_nav_route_expr(expr: str, push_routes: Map<str, str>) -> str {
+    let lp = 0u64
+    let i = 0u64
+    while i < expr.len() {
+        if expr.byte(i) == 40 { lp = i; break }
+        i += 1
+    }
+    let head = if lp > 0 { expr[0..lp].clone() } else { expr.clone() }
+    let tail = if lp > 0 { expr[lp..expr.len()].clone() } else { "" }
+    if push_routes.lookup(head) is .Some(route_name) {
+        return "Route.${swift_ident(route_name)}$tail"
+    }
+    "Route.${swift_ident(head)}$tail"
+}
+
+priv fn format_action_stmt(a: ViewArg, in_flow: bool) -> str {
+    let base = if a.action_target == "dismiss" {
+        "dismiss()"
+    } else if in_flow {
+        if a.action_arg.is_empty() { "trigger_${a.action_target}()" }
+        else { "trigger_${a.action_target}(${a.action_arg})" }
+    } else {
+        if a.action_arg.is_empty() { "${a.action_target}()" }
+        else { "${a.action_target}(${a.action_arg})" }
+    }
+    if a.action_dismiss { "$base; dismiss()" } else { move base }
+}
+
+priv fn emit_mods_swift(mods: Vec<ModifierCall>, lvl: u64, ctx: ViewEmitCtx, mut out: str) {
+    for md in mods { emit_single_mod_swift(md, lvl, ctx, mut out) }
+}
+
+priv fn emit_single_mod_swift(md: ModifierCall, lvl: u64, ctx: ViewEmitCtx, mut out: str) {
+    let pad = indent(lvl)
+    if md.name.text == "role" && md.args.len() == 1 {
+        out.push("\n${pad}    .modifier(StebeRole_${md.args[0].expr}())")
+        return
+    }
+    if md.name.text == "concentricBorder" && md.args.len() == 3 {
+        let col = map_token_expr(md.args[0].expr)
+        let outer = map_token_expr(md.args[1].expr)
+        let inset = map_token_expr(md.args[2].expr)
+        out.push("\n${pad}    .overlay { RoundedRectangle(cornerRadius: max(0, $outer - $inset), style: .continuous).strokeBorder($col, lineWidth: 2).padding($inset) }")
+        return
+    }
+    if md.name.text == "onDelete" && md.children.is_empty() && md.args.len() == 1 {
+        let target = map_token_expr(md.args[0].expr)
+        out.push("\n${pad}    .onDelete { $target($$0) }")
+        return
+    }
+    let margs = Vec.new<str>()
+    for a in md.args {
+        let val = map_token_expr(a.expr)
+        if md.name.text == "searchable" && a.label == "prompt" && !val.starts_with("Text(") {
+            val = "Text($val)"
+        }
+        if a.label.is_empty() { margs.push(move val) }
+        else { margs.push("${a.label}: $val") }
+    }
+    let mod_ctx = ViewEmitCtx {
+        in_flow: ctx.in_flow,
+        in_toolbar: ctx.in_toolbar || md.name.text == "toolbar",
+        flow_acts: ctx.flow_acts.clone(),
+        push_routes: ctx.push_routes.clone(),
+    }
+    if md.children.is_empty() {
+        out.push("\n${pad}    .${md.name.text}(${std.text.join(margs, ", ")})")
+    } else if margs.is_empty() {
+        out.push("\n${pad}    .${md.name.text} {\n")
+        for ch in md.children { emit_view_node(ch, lvl + 2, mod_ctx, mut out) }
+        out.push("${pad}    }")
+    } else {
+        out.push("\n${pad}    .${md.name.text}(${std.text.join(margs, ", ")}) {\n")
+        for ch in md.children { emit_view_node(ch, lvl + 2, mod_ctx, mut out) }
+        out.push("${pad}    }")
+    }
+}
+
+pub fn emit_flow_alerts_swift(alerts: Vec<AlertDecl>, mut out: str) {
+    for al in alerts {
+        let aname = al.name.text
+        if !al.param_ty.is_empty() {
+            let bind_expr = "Binding(get: { alert_$aname != nil }, set: { if !$$0 { alert_$aname = nil } })"
+            if al.is_dialog {
+                out.push("\n        .confirmationDialog(${al.title_expr}, isPresented: $bind_expr, titleVisibility: .visible, presenting: alert_$aname) { ${al.param_name} in\n")
+            } else {
+                out.push("\n        .alert(${al.title_expr}, isPresented: $bind_expr, presenting: alert_$aname) { ${al.param_name} in\n")
+            }
+            emit_alert_buttons_swift(al, mut out)
+            out.push("        } message: { _ in\n            Text(${al.message_expr})\n        }")
+        } else {
+            if al.is_dialog {
+                out.push("\n        .confirmationDialog(${al.title_expr}, isPresented: $$alert_$aname, titleVisibility: .visible) {\n")
+            } else {
+                out.push("\n        .alert(${al.title_expr}, isPresented: $$alert_$aname) {\n")
+            }
+            emit_alert_buttons_swift(al, mut out)
+            out.push("        } message: {\n            Text(${al.message_expr})\n        }")
+        }
+    }
+}
+
+priv fn emit_alert_buttons_swift(al: AlertDecl, mut out: str) {
+    let bi = 0u64
+    while bi < al.buttons.len() {
+        let btn = al.buttons[bi]
+        let rarg = if btn.role_kind.is_empty() { "" } else { ", role: .${btn.role_kind}" }
+        let stmts = Vec.new<str>()
+        if !btn.emit_effect.is_empty() { stmts.push("${btn.emit_effect}(${btn.emit_arg})") }
+        if !btn.target_state.is_empty() { stmts.push("machine.alert_${al.name.text}_$bi()") }
+        if btn.nav_op == "pop" { stmts.push("if !path.isEmpty { path.removeLast() }") }
+        else if btn.nav_op == "popToRoot" { stmts.push("path.removeAll()") }
+        out.push("            Button(${btn.label_expr}$rarg) { ${std.text.join(stmts, "; ")} }\n")
+        bi += 1
+    }
+}

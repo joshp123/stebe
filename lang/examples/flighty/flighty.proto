@@ -1,0 +1,85 @@
+syntax = "proto3";
+
+package flighty.v1;
+
+enum FlightStatus {
+  FLIGHT_STATUS_UNSPECIFIED = 0;
+  FLIGHT_STATUS_ON_TIME = 1;
+  FLIGHT_STATUS_BOARDING = 2;
+  FLIGHT_STATUS_DELAYED = 3;
+  FLIGHT_STATUS_IN_FLIGHT = 4;
+  FLIGHT_STATUS_LANDED = 5;
+}
+
+enum PassportYearFilter {
+  PASSPORT_YEAR_FILTER_UNSPECIFIED = 0;
+  PASSPORT_YEAR_FILTER_ALL_TIME = 1;
+  PASSPORT_YEAR_FILTER_YEAR_2026 = 2;
+  PASSPORT_YEAR_FILTER_YEAR_2025 = 3;
+}
+
+enum AlertProfile {
+  ALERT_PROFILE_UNSPECIFIED = 0;
+  ALERT_PROFILE_ALL = 1;
+  ALERT_PROFILE_CRITICAL = 2;
+}
+
+message FlightRecord {
+  string id = 1;
+  string flight_number = 2;
+  string airline = 3;
+  string airline_code = 4;
+  string aircraft_model = 5;
+  string aircraft_registration = 6;
+  double aircraft_age_years = 7;
+
+  string origin_code = 8;
+  string origin_city = 9;
+  string origin_country = 10;
+  string dest_code = 11;
+  string dest_city = 12;
+  string dest_country = 13;
+
+  string departure_iso = 14;
+  string arrival_iso = 15;
+  string dep_time_display = 16;
+  string arr_time_display = 17;
+  string date_label = 18;
+
+  string dep_terminal = 19;
+  string dep_gate = 20;
+  string arr_terminal = 21;
+  string arr_gate = 22;
+  string baggage_belt = 23;
+  string seat = 24;
+
+  FlightStatus status = 25;
+  int32 delay_minutes = 26;
+  int32 distance_miles = 27;
+  int32 duration_minutes = 28;
+  double progress = 29;
+  int32 on_time_percent = 30;
+  string delay_reason = 31;
+
+  string inbound_flight_number = 32;
+  string inbound_route = 33;
+  string inbound_status = 34;
+}
+
+message AlertChannel {
+  string id = 1;
+  string title = 2;
+  string subtitle = 3;
+  string badge_label = 4;
+  bool is_enabled = 5;
+  bool is_critical = 6;
+  bool is_pro = 7;
+}
+
+message FlightyCatalog {
+  repeated FlightRecord flights = 1;
+  repeated AlertChannel alert_channels = 2;
+  AlertProfile alert_profile = 3;
+  string last_calendar_sync_iso = 4;
+  string calendar_account = 5;
+}

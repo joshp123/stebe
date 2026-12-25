@@ -1,0 +1,131 @@
+module ReminderScreens;
+import DesignSystem;
+import RemindersCopy;
+import SchemaAndWorld;
+import ReminderListViews;
+
+export component TodayRemindersScreen(
+    store: RemindersStore,
+    onNewReminder: effect(String),
+    onInspect: effect(Reminder),
+    onDelete: effect(String),
+) {
+    ReminderFlatList(
+        reminders: store.todayReminders,
+        store: store,
+        accentColor: color.todayBlue,
+        emptyTitle: RemindersCopy.emptyTodayTitle,
+        emptyIcon: icon.today,
+        emptyMessage: RemindersCopy.emptyTodayBody,
+        showListName: true,
+        onToggleFlag: store.toggleFlag,
+        onInspect: onInspect,
+        onDelete: onDelete,
+    )
+        .navigationTitle(RemindersCopy.todayTitle)
+        .toolbar {
+            ToolbarItem(placement: .bottomBar) {
+                Button(action: onNewReminder(store.defaultListId)) {
+                    HStack(spacing: space.xs) {
+                        Icon(icon.addCircle);
+                        Text(RemindersCopy.newReminder);
+                    }
+                }
+                .tint(color.accent);
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar);
+        }
+}
+
+export component ScheduledRemindersScreen(
+    store: RemindersStore,
+    onNewReminder: effect(String),
+    onInspect: effect(Reminder),
+    onDelete: effect(String),
+) {
+    ReminderFlatList(
+        reminders: store.scheduledReminders,
+        store: store,
+        accentColor: color.scheduledRed,
+        emptyTitle: RemindersCopy.emptyScheduledTitle,
+        emptyIcon: icon.scheduled,
+        emptyMessage: RemindersCopy.emptyScheduledBody,
+        showListName: true,
+        onToggleFlag: store.toggleFlag,
+        onInspect: onInspect,
+        onDelete: onDelete,
+    )
+        .navigationTitle(RemindersCopy.scheduledTitle)
+        .toolbar {
+            ToolbarItem(placement: .bottomBar) {
+                Button(action: onNewReminder(store.defaultListId)) {
+                    HStack(spacing: space.xs) {
+                        Icon(icon.addCircle);
+                        Text(RemindersCopy.newReminder);
+                    }
+                }
+                .tint(color.accent);
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar);
+        }
+}
+
+export component AllRemindersScreen(
+    store: RemindersStore,
+    onNewReminder: effect(String),
+    onInspect: effect(Reminder),
+    onDelete: effect(String),
+) {
+    ReminderGroupedList(
+        activeLists: store.activeLists,
+        store: store,
+        onInspect: onInspect,
+        onDelete: onDelete,
+    )
+        .navigationTitle(RemindersCopy.allTitle)
+        .toolbar {
+            ToolbarItem(placement: .bottomBar) {
+                Button(action: onNewReminder(store.defaultListId)) {
+                    HStack(spacing: space.xs) {
+                        Icon(icon.addCircle);
+                        Text(RemindersCopy.newReminder);
+                    }
+                }
+                .tint(color.accent);
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar);
+        }
+}
+
+export component FlaggedRemindersScreen(
+    store: RemindersStore,
+    onNewReminder: effect(String),
+    onInspect: effect(Reminder),
+    onDelete: effect(String),
+) {
+    ReminderFlatList(
+        reminders: store.flaggedReminders,
+        store: store,
+        accentColor: color.flaggedOrange,
+        emptyTitle: RemindersCopy.emptyFlaggedTitle,
+        emptyIcon: icon.flagged,
+        emptyMessage: RemindersCopy.emptyFlaggedBody,
+        showListName: true,
+        onToggleFlag: store.toggleFlag,
+        onInspect: onInspect,
+        onDelete: onDelete,
+    )
+        .navigationTitle(RemindersCopy.flaggedTitle)
+        .toolbar {
+            ToolbarItem(placement: .bottomBar) {
+                Button(action: onNewReminder(store.defaultListId)) {
+                    HStack(spacing: space.xs) {
+                        Icon(icon.addCircle);
+                        Text(RemindersCopy.newReminder);
+                    }
+                }
+                .tint(color.accent);
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar);
+        }
+}

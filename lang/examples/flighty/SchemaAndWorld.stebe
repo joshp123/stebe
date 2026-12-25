@@ -1,0 +1,18 @@
+module SchemaAndWorld;
+import proto "flighty.proto";
+
+export sample defaultFlights: FlightyCatalog from "default_flights.textproto";
+
+export service Clock {
+    nowIso() -> String;
+}
+
+export service Persistence {
+    loadCatalog() throws -> FlightyCatalog?;
+    saveCatalog(catalog: FlightyCatalog) throws -> Void;
+}
+
+export service FlightFeed {
+    lookupFlight(query: String, referenceIso: String) throws -> FlightRecord;
+    syncCalendar(referenceIso: String) throws -> [FlightRecord];
+}

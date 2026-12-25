@@ -1,0 +1,309 @@
+namespace stebe
+
+// Unit tests covering single-source wired control graphs across BOTH flows and shared sheets:
+// E_UNWIRED_ACTION, Edit->Delete rewire, reversed Done/Cancel in a sheet, redirected onSave binding.
+
+test "shift-left 15: single-source wired control graph catches unwired actions and Edit->Delete rewire" {
+    let base_flow = r#"
+module EditFlow;
+import DesignSystem;
+export copy EditCopy {
+    edit = "Edit";
+    del = "Delete";
+    delTitle = "Delete?";
+    delMsg = "Sure?";
+    yes = "Yes";
+    cancel = "Cancel";
+    done = "Done";
+}
+export sheet MeetingEditorSheet(draft: MeetingItem, onSave: effect(MeetingItem)) {
+    local edited: MeetingItem = draft;
+    NavigationStack {
+        Text(edited.title).role(pageTitle)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(EditCopy.cancel, action: dismiss);
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(EditCopy.done, action: onSave(edited), dismiss);
+                }
+            }
+    }
+}
+export flow MeetingsMainFlow(items: [MeetingItem], onSave: effect(MeetingItem), onCreate: effect(MeetingItem), onDelete: effect(String)) navigation: stack {
+    state list;
+    route detail(meetingId: String);
+    alert deleteConfirm(meetingId: String) {
+        title: EditCopy.delTitle;
+        message: EditCopy.delMsg;
+        button EditCopy.yes(destructive) -> emit onDelete(meetingId), pop;
+        button EditCopy.cancel(cancel) -> dismiss;
+    }
+    action openDetail(meetingId: String) from list { push detail(meetingId); }
+    action openEdit(meetingId: String) from list, detail { present MeetingEditorSheet(draft: item, onSave: onSave); }
+    action requestDelete(meetingId: String) from detail { present alert deleteConfirm(meetingId); }
+    view list {
+        List {
+            ForEach(items) { item in
+                NavigationLink(to: openDetail(item.id)) { Text(item.title); }
+                    .swipeActions(edge: .trailing) {
+                        Button(EditCopy.edit, action: openEdit(item.id));
+                    }
+            }
+        }
+    }
+    view detail {
+        VStack(spacing: space.standard) {
+            Button(EditCopy.del, role: .destructive, action: requestDelete(meetingId));
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(EditCopy.edit, action: openEdit(meetingId));
+            }
+        }
+    }
+}
+"#
+    let bmods = Vec.new<StebeModule>()
+    bmods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    let edit_mod = parse_module("EditFlow.stebe", base_flow)?
+    edit_mod.proto_files.push(ProtoSchemaFile {
+        rel_path: "meetings.proto",
+        package_name: "meetings.v1",
+        enums: Vec.new<str>(),
+        messages: [ProtoMessageDecl { name: "MeetingItem", fields: ["id", "title"] }],
+    })
+    bmods.push(move edit_mod)
+    let bproj = compile_modules(move bmods)?
+
+    // 1. map.txt & impact discover the shared editor, its internal toolbar buttons, and its bound onSave!
+    let map_txt = format_text_map(bproj.modules, bproj.index, bproj.design, "base")
+    assert map_txt.contains("MeetingItem -> EditFlow.MeetingEditorSheet")
+    assert map_txt.contains("SwipeAction EditCopy.edit -> sheet MeetingEditorSheet via openEdit(item.id [draft=item, onSave=onSave])")
+    assert map_txt.contains("ToolbarButton EditCopy.edit -> sheet MeetingEditorSheet via openEdit(meetingId [draft=item, onSave=onSave])")
+    assert map_txt.contains("ToolbarButton EditCopy.cancel -> dismiss dismiss")
+    assert map_txt.contains("ToolbarButton EditCopy.done -> effect onSave(edited)+dismiss")
+    let imp = format_impact(bproj.modules, bproj.index, "MeetingItem")
+    assert imp.contains("editor EditFlow.MeetingEditorSheet")
+    let imp_s = format_impact(bproj.modules, bproj.index, "MeetingEditorSheet")
+    let imp_q = format_impact(bproj.modules, bproj.index, "EditFlow.MeetingEditorSheet")
+    assert imp_s.contains("(3 direct callers)")
+    assert imp_q.contains("(3 direct callers)")
+    assert imp_q.contains("flow EditFlow.MeetingsMainFlow")
+    assert imp_q.contains("EditFlow.MeetingsMainFlow.list")
+    let imp_act = format_impact(bproj.modules, bproj.index, "openEdit")
+    let imp_act_q = format_impact(bproj.modules, bproj.index, "EditFlow.MeetingsMainFlow.openEdit")
+    assert imp_act.contains("(2 direct callers)")
+    assert imp_act_q.contains("(2 direct callers)")
+    assert imp_act.contains("SwipeAction EditCopy.edit")
+
+    // 2. Parameterized alert emits presenting: alert_deleteConfirm and passes meetingId to onDelete!
+    let sw = emit_module_swift(bproj.modules[1], bproj.modules, "base")
+    assert sw.contains("presenting: alert_deleteConfirm")
+    assert sw.contains("onDelete(meetingId)")
+
+    // 3. Rewiring Edit button on detail to requestDelete without updating action decl -> E_UNWIRED_ACTION!
+    let rewired_unwired = r#"
+module EditFlow;
+import DesignSystem;
+export copy EditCopy { edit = "Edit"; del = "Delete"; delTitle = "Delete?"; delMsg = "Sure?"; yes = "Yes"; cancel = "Cancel"; done = "Done"; }
+export sheet MeetingEditorSheet(draft: MeetingItem, onSave: effect(MeetingItem)) {
+    local edited: MeetingItem = draft;
+    NavigationStack {
+        Text(edited.title).role(pageTitle)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(EditCopy.cancel, action: dismiss); }
+                ToolbarItem(placement: .confirmationAction) { Button(EditCopy.done, action: onSave(edited), dismiss); }
+            }
+    }
+}
+export flow MeetingsMainFlow(items: [MeetingItem], onSave: effect(MeetingItem), onCreate: effect(MeetingItem), onDelete: effect(String)) navigation: stack {
+    state list;
+    route detail(meetingId: String);
+    alert deleteConfirm(meetingId: String) {
+        title: EditCopy.delTitle;
+        message: EditCopy.delMsg;
+        button EditCopy.yes(destructive) -> emit onDelete(meetingId), pop;
+        button EditCopy.cancel(cancel) -> dismiss;
+    }
+    action openDetail(meetingId: String) from list { push detail(meetingId); }
+    action openEdit(meetingId: String) from list, detail { present MeetingEditorSheet(draft: item, onSave: onSave); }
+    action requestDelete(meetingId: String) from detail { present alert deleteConfirm(meetingId); }
+    view list {
+        List {
+            ForEach(items) { item in
+                NavigationLink(to: openDetail(item.id)) { Text(item.title); }
+                    .swipeActions(edge: .trailing) { Button(EditCopy.edit, action: openEdit(item.id)); }
+            }
+        }
+    }
+    view detail {
+        VStack(spacing: space.standard) { Button(EditCopy.del, role: .destructive, action: requestDelete(meetingId)); }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(EditCopy.edit, action: requestDelete(meetingId)); } }
+    }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("EditFlow.stebe", rewired_unwired)]).contains("E_UNWIRED_ACTION")
+
+    // 4. Reversing Done and Cancel inside the shared sheet is caught by compare & app_graph.pb!
+    let reversed_sheet = r#"
+module EditFlow;
+import DesignSystem;
+export copy EditCopy { edit = "Edit"; del = "Delete"; delTitle = "Delete?"; delMsg = "Sure?"; yes = "Yes"; cancel = "Cancel"; done = "Done"; }
+export sheet MeetingEditorSheet(draft: MeetingItem, onSave: effect(MeetingItem)) {
+    local edited: MeetingItem = draft;
+    NavigationStack {
+        Text(edited.title).role(pageTitle)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(EditCopy.cancel, action: onSave(edited), dismiss); }
+                ToolbarItem(placement: .confirmationAction) { Button(EditCopy.done, action: dismiss); }
+            }
+    }
+}
+export flow MeetingsMainFlow(items: [MeetingItem], onSave: effect(MeetingItem), onCreate: effect(MeetingItem), onDelete: effect(String)) navigation: stack {
+    state list;
+    route detail(meetingId: String);
+    alert deleteConfirm(meetingId: String) {
+        title: EditCopy.delTitle;
+        message: EditCopy.delMsg;
+        button EditCopy.yes(destructive) -> emit onDelete(meetingId), pop;
+        button EditCopy.cancel(cancel) -> dismiss;
+    }
+    action openDetail(meetingId: String) from list { push detail(meetingId); }
+    action openEdit(meetingId: String) from list, detail { present MeetingEditorSheet(draft: item, onSave: onSave); }
+    action requestDelete(meetingId: String) from detail { present alert deleteConfirm(meetingId); }
+    view list {
+        List {
+            ForEach(items) { item in
+                NavigationLink(to: openDetail(item.id)) { Text(item.title); }
+                    .swipeActions(edge: .trailing) { Button(EditCopy.edit, action: openEdit(item.id)); }
+            }
+        }
+    }
+    view detail {
+        VStack(spacing: space.standard) { Button(EditCopy.del, role: .destructive, action: requestDelete(meetingId)); }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(EditCopy.edit, action: openEdit(meetingId)); } }
+    }
+}
+"#
+    let rmods = Vec.new<StebeModule>()
+    rmods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    rmods.push(parse_module("EditFlow.stebe", reversed_sheet)?)
+    let rproj = compile_modules(move rmods)?
+    let rcmp = compare_projects(bproj.modules, bproj.design, rproj.modules, rproj.design)
+    assert rcmp.1
+    assert rcmp.0.contains("EditFlow.MeetingEditorSheet.sheet")
+    let pb_before = encode_graph_protobuf(bproj.modules, bproj.index, bproj.design, "base")
+    let pb_rev = encode_graph_protobuf(rproj.modules, rproj.index, rproj.design, "base")
+    assert pb_before != pb_rev
+
+    // 5. Redirecting the onSave binding on `present MeetingEditorSheet(...)` is caught by compare & app_graph.pb!
+    let redirected_save = r#"
+module EditFlow;
+import DesignSystem;
+export copy EditCopy { edit = "Edit"; del = "Delete"; delTitle = "Delete?"; delMsg = "Sure?"; yes = "Yes"; cancel = "Cancel"; done = "Done"; }
+export sheet MeetingEditorSheet(draft: MeetingItem, onSave: effect(MeetingItem)) {
+    local edited: MeetingItem = draft;
+    NavigationStack {
+        Text(edited.title).role(pageTitle)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(EditCopy.cancel, action: dismiss); }
+                ToolbarItem(placement: .confirmationAction) { Button(EditCopy.done, action: onSave(edited), dismiss); }
+            }
+    }
+}
+export flow MeetingsMainFlow(items: [MeetingItem], onSave: effect(MeetingItem), onCreate: effect(MeetingItem), onDelete: effect(String)) navigation: stack {
+    state list;
+    route detail(meetingId: String);
+    alert deleteConfirm(meetingId: String) {
+        title: EditCopy.delTitle;
+        message: EditCopy.delMsg;
+        button EditCopy.yes(destructive) -> emit onDelete(meetingId), pop;
+        button EditCopy.cancel(cancel) -> dismiss;
+    }
+    action openDetail(meetingId: String) from list { push detail(meetingId); }
+    action openEdit(meetingId: String) from list, detail { present MeetingEditorSheet(draft: item, onSave: onCreate); }
+    action requestDelete(meetingId: String) from detail { present alert deleteConfirm(meetingId); }
+    view list {
+        List {
+            ForEach(items) { item in
+                NavigationLink(to: openDetail(item.id)) { Text(item.title); }
+                    .swipeActions(edge: .trailing) { Button(EditCopy.edit, action: openEdit(item.id)); }
+            }
+        }
+    }
+    view detail {
+        VStack(spacing: space.standard) { Button(EditCopy.del, role: .destructive, action: requestDelete(meetingId)); }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(EditCopy.edit, action: openEdit(meetingId)); } }
+    }
+}
+"#
+    let smods = Vec.new<StebeModule>()
+    smods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    smods.push(parse_module("EditFlow.stebe", redirected_save)?)
+    let sproj = compile_modules(move smods)?
+    let scmp = compare_projects(bproj.modules, bproj.design, sproj.modules, sproj.design)
+    assert scmp.1
+    assert scmp.0.contains("onSave=onSave")
+    let pb_redir = encode_graph_protobuf(sproj.modules, sproj.index, sproj.design, "base")
+    assert pb_before != pb_redir
+}
+
+test "shift-left 16: external events cannot be tapped in journeys and are flagged unverified in map" {
+    let ev_mod = r#"
+module EventDemo;
+import DesignSystem;
+export copy EvCopy { title = "Home"; err = "Failed"; retry = "Retry"; }
+export flow EvFlow(store: EvStore) {
+    state home;
+    state failed;
+    event systemFailure from home { become failed; }
+    action retryAction from failed { become home; }
+    view home { Text(EvCopy.title).role(pageTitle); }
+    view failed { Button(EvCopy.retry, action: retryAction); }
+}
+"#
+    let bad_app = r#"
+module EventApp;
+import EventDemo;
+app DemoApp {
+    model EvStore;
+    root -> EvFlow(store: model);
+    provide preview {}
+    journey badTapEvent using preview {
+        tap systemFailure;
+        capture failScreen;
+    }
+}
+"#
+    assert compile_error([
+        ("DesignSystem.stebe", base_design_module()),
+        ("EventDemo.stebe", ev_mod.clone()),
+        ("EventApp.stebe", bad_app),
+    ]).contains("E_JOURNEY_TAP_EVENT")
+
+    let good_app = r#"
+module EventApp;
+import EventDemo;
+app DemoApp {
+    model EvStore;
+    root -> EvFlow(store: model);
+    provide preview {}
+    journey honestEvent using preview {
+        emit systemFailure;
+        capture failScreen;
+        tap retryAction;
+        capture recovered;
+    }
+}
+"#
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("EventDemo.stebe", ev_mod)?)
+    mods.push(parse_module("EventApp.stebe", good_app)?)
+    let proj = compile_modules(move mods)?
+    let mtxt = format_text_map(proj.modules, proj.index, proj.design, "base")
+    assert mtxt.contains("UNVERIFIED EXTERNAL EVENTS (NO UI TRIGGER)")
+    assert mtxt.contains("EventDemo.EvFlow.systemFailure")
+    assert mtxt.contains("event systemFailure [UNVERIFIED EXTERNAL EVENT]")
+}

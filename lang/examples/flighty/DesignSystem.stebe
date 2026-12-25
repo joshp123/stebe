@@ -1,0 +1,236 @@
+module DesignSystem;
+import SchemaAndWorld;
+
+export tokens {
+    color ground #000000 #000000;
+    color card #1C1C1E #1C1C1E;
+    color elevated #2C2C2E #2C2C2E;
+    color borderSubtle #38383A #38383A;
+    color ink #FFFFFF #FFFFFF;
+    color muted #A1A1AA #A1A1AA;
+    color darkInk #000000 #000000;
+    color accentBlue #38BDF8 #38BDF8;
+    color statusGreen #34D399 #34D399;
+    color statusAmber #FBBF24 #FBBF24;
+    color statusRed #F87171 #F87171;
+    color proGold #F5C451 #F5C451;
+    color badgeBgGreen #0F3A2A #0F3A2A;
+    color badgeBgAmber #3D2B08 #3D2B08;
+    color badgeBgRed #3F1515 #3F1515;
+    color badgeBgBlue #0F2E42 #0F2E42;
+    color badgeBgGold #3B2E0D #3B2E0D;
+
+    pair ink on ground;
+    pair ink on card;
+    pair ink on elevated;
+    pair muted on ground;
+    pair muted on card;
+    pair muted on elevated;
+    pair darkInk on accentBlue;
+    pair darkInk on statusGreen;
+    pair darkInk on proGold;
+    pair statusGreen on card;
+    pair statusGreen on badgeBgGreen;
+    pair statusAmber on card;
+    pair statusAmber on badgeBgAmber;
+    pair statusRed on card;
+    pair statusRed on badgeBgRed;
+    pair accentBlue on card;
+    pair accentBlue on badgeBgBlue;
+    pair proGold on card;
+    pair proGold on badgeBgGold;
+
+    type airportHero .largeTitle bold rank 5;
+    type metricHero .title bold rounded rank 5;
+    type screenTitle .title2 bold rank 4;
+    type sectionTitle .title3 bold rank 4;
+    type cardTitle .headline semibold rank 3;
+    type bodyCopy .body rank 3;
+    type telemetryVal .subheadline semibold rank 2;
+    type secondaryCopy .footnote rank 1;
+    type microLabel .caption semibold rank 1;
+
+    space xxs 2;
+    space xs 4;
+    space tight 8;
+    space gutter 12;
+    space standard 16;
+    space section 20;
+
+    radius pill 8;
+    radius tile 14;
+    radius card 18;
+
+    hitTarget tap 44;
+
+    icon plane "airplane";
+    icon departure "airplane.departure";
+    icon arrival "airplane.arrival";
+    icon passport "globe.americas.fill";
+    icon bell "bell.badge.fill";
+    icon plus "plus";
+    icon search "magnifyingglass";
+    icon radar "dot.radiowaves.left.and.right";
+    icon clock "clock.fill";
+    icon calendar "calendar.badge.clock";
+    icon crown "crown.fill";
+    icon checkCircle "checkmark.circle.fill";
+    icon warning "exclamationmark.triangle.fill";
+    icon chevron "chevron.right";
+    icon trash "trash";
+    icon baggage "suitcase.fill";
+    icon seat "chair.lounge.fill";
+    icon sync "arrow.triangle.2.circlepath";
+}
+
+export palette FlightStatusPalette for FlightStatus {
+    default case unspecified fill #0F3A2A ink #34D399 label "ON TIME";
+    case onTime fill #0F3A2A ink #34D399 label "ON TIME";
+    case boarding fill #0F2E42 ink #38BDF8 label "BOARDING";
+    case delayed fill #3D2B08 ink #FBBF24 label "DELAYED";
+    case inFlight fill #0F3A2A ink #34D399 label "IN FLIGHT";
+    case landed fill #2C2C2E ink #A1A1AA label "LANDED";
+}
+
+export role liveBadge {
+    type: microLabel;
+    color: statusGreen;
+    fill: badgeBgGreen;
+    radius: pill;
+    padH: tight;
+    padV: xs;
+    align: center;
+    uppercase: true;
+    lineLimit: 1;
+}
+
+export role infoBadge {
+    type: microLabel;
+    color: accentBlue;
+    fill: badgeBgBlue;
+    radius: pill;
+    padH: tight;
+    padV: xs;
+    align: center;
+    uppercase: true;
+    lineLimit: 1;
+}
+
+export role segmentButtonActive {
+    type: telemetryVal;
+    color: darkInk;
+    fill: ink;
+    minHit: tap;
+    radius: tile;
+    padH: standard;
+    padV: tight;
+    buttonStyle: plain;
+    align: center;
+    fullWidth: true;
+    lineLimit: 1;
+}
+
+export role segmentButtonIdle {
+    type: telemetryVal;
+    color: muted;
+    fill: card;
+    minHit: tap;
+    radius: tile;
+    padH: standard;
+    padV: tight;
+    buttonStyle: plain;
+    align: center;
+    fullWidth: true;
+    lineLimit: 1;
+}
+
+export role primaryActionButton {
+    type: cardTitle;
+    color: darkInk;
+    fill: accentBlue;
+    minHit: tap;
+    radius: tile;
+    padH: standard;
+    padV: gutter;
+    buttonStyle: plain;
+    align: center;
+    fullWidth: true;
+    lineLimit: 1;
+}
+
+export role secondaryActionButton {
+    type: cardTitle;
+    color: ink;
+    fill: elevated;
+    minHit: tap;
+    radius: tile;
+    padH: standard;
+    padV: gutter;
+    buttonStyle: plain;
+    align: center;
+    fullWidth: true;
+    lineLimit: 1;
+}
+
+export role destructiveActionButton {
+    type: cardTitle;
+    color: statusRed;
+    fill: badgeBgRed;
+    minHit: tap;
+    radius: tile;
+    padH: standard;
+    padV: gutter;
+    buttonStyle: plain;
+    align: center;
+    fullWidth: true;
+    lineLimit: 1;
+}
+
+export role goldIconAccent {
+    type: cardTitle;
+    color: proGold;
+    align: center;
+}
+
+export role blueIconAccent {
+    type: cardTitle;
+    color: accentBlue;
+    align: center;
+}
+
+export role greenIconAccent {
+    type: cardTitle;
+    color: statusGreen;
+    align: center;
+}
+
+export role redIconAccent {
+    type: screenTitle;
+    color: statusRed;
+    align: center;
+}
+
+export role statusMutedCenter {
+    type: bodyCopy;
+    color: muted;
+    align: center;
+}
+
+export role featureRowBody {
+    type: telemetryVal;
+    color: ink;
+    align: leading;
+    lineLimit: 2;
+}
+
+export role goldMicroIcon {
+    type: microLabel;
+    color: proGold;
+    align: center;
+}
+
+export role greenMicroIcon {
+    type: microLabel;
+    color: statusGreen;
+    align: center;
+}

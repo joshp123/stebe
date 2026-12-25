@@ -1,0 +1,71 @@
+module ReminderTaskRow;
+import DesignSystem;
+import SchemaAndWorld;
+
+export component ReminderTaskRow(
+    reminder: Reminder,
+    listName: String,
+    dueText: String,
+    tagsText: String,
+    isOverdue: Bool,
+    showListName: Bool,
+    accentColor: Color,
+    onToggleComplete: effect(String),
+    onInspect: effect(Reminder),
+) requires {
+    slot completionToggle;
+    slot taskBody;
+    slot inspectAction;
+} {
+    HStack(alignment: .top, spacing: space.xs) {
+        slot completionToggle {
+            Button(action: onToggleComplete(reminder.id)) {
+                when(reminder.isCompleted) {
+                    Icon(icon.checkmarkCircle).foregroundStyle(accentColor);
+                } else {
+                    Icon(icon.circle).foregroundStyle(color.subtle);
+                }
+            }
+            .role(checkCircleButton)
+            .contentShape(Rectangle());
+        }
+        slot taskBody {
+            VStack(alignment: .leading, spacing: space.xs) {
+                when(reminder.isCompleted) {
+                    Text(reminder.displayTitle).role(reminderTitleCompleted);
+                } else {
+                    Text(reminder.titledWithPriority).role(reminderTitle);
+                }
+                when(reminder.hasNotes) {
+                    Text(reminder.notes).role(reminderNotes);
+                }
+                unless(dueText.isEmpty) {
+                    when(isOverdue) {
+                        Text(dueText).role(reminderOverdueDate);
+                    } else {
+                        Text(dueText).role(reminderDueDate);
+                    }
+                }
+                unless(tagsText.isEmpty) {
+                    Text(tagsText).role(reminderListTag);
+                }
+                when(showListName) {
+                    Text(listName).role(reminderListTag);
+                }
+            }
+            .padding(.top, space.gutter)
+            .frame(maxWidth: .infinity, alignment: .leading);
+        }
+        when(reminder.isFlagged) {
+            Icon(icon.flagged)
+                .role(flagBadgeIcon)
+                .padding(.top, space.gutter);
+        }
+        slot inspectAction {
+            Button(action: onInspect(reminder)) { Icon(icon.info); }
+            .role(infoIconButton)
+            .contentShape(Rectangle());
+        }
+    }
+    .padding(.vertical, space.xs);
+}

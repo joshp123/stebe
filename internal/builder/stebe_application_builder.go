@@ -1,9 +1,9 @@
 // Package builder orchestrates the single-source zero-wrapper Stebe compiler pipeline:
-//   1. SwiftSyntax AST extraction (`ast_analysis.json`)
-//   2. Headless Mac Catalyst mounted graph exploration + CoreText HTML fragment export (`run_exporter.sh`)
-//   3. Built-in headless Chrome PNG contact sheets & Catalyst-vs-HTML pixel parity (`visualproof`)
-//   4. Atomic publication of binary Protobuf manifests (`application_screen_graph.pb`,
-//      `sample_data_scenarios.pb`, `renders/*.element_boxes.pb`) and dense agent text map (`map.txt`).
+//  1. SwiftSyntax AST extraction (`ast_analysis.json`)
+//  2. Headless Mac Catalyst mounted graph exploration + CoreText HTML fragment export (`run_exporter.sh`)
+//  3. Built-in headless Chrome PNG contact sheets & Catalyst-vs-HTML pixel parity (`visualproof`)
+//  4. Atomic publication of binary Protobuf manifests (`application_screen_graph.pb`,
+//     `sample_data_scenarios.pb`, `renders/*.element_boxes.pb`) and dense agent text map (`map.txt`).
 package builder
 
 import (
@@ -22,6 +22,7 @@ import (
 
 	"github.com/joshp123/stebe/gen/go/stebev1"
 	"github.com/joshp123/stebe/internal/analyzer"
+	"github.com/joshp123/stebe/internal/stebelang"
 	"github.com/joshp123/stebe/internal/visualproof"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -43,6 +44,7 @@ type BuildApplicationResult struct {
 	BuildID                  string
 	OutputDirectory          string
 	ContactSheetPath         string
+	SignatureIndexPath       string
 	AstReport                *analyzer.AstAnalysisReport
 	RuntimeManifest          *analyzer.DerivedRuntimeManifest
 	Graph                    *stebev1.ApplicationScreenGraph
@@ -132,11 +134,18 @@ func BuildApplicationArtifacts(opts BuildApplicationOptions) (res *BuildApplicat
 		return nil, fmt.Errorf("hash Swift sources: %w", err)
 	}
 
+	isStebe := stebelang.IsProject(absAppDir)
 	nowMs := time.Now().UnixMilli()
 	buildID := fmt.Sprintf("b-%s-%d", sourceHash[:8], nowMs%1000000)
 
+	if isStebe {
+		return buildStebeLangApplicationArtifacts(opts, absAppDir, absOutDir, stagingDir, rendersDir, sourceHash, buildID, nowMs)
+	}
+
+	swiftTarget := absAppDir
+
 	// 1. Run SwiftSyntax AST pass across all application Swift directories.
-	astReport, astRawJSON, err := analyzer.RunSwiftSyntaxAnalysis(absAppDir, opts.AnalyzerScriptPath)
+	astReport, astRawJSON, err := analyzer.RunSwiftSyntaxAnalysis(swiftTarget, opts.AnalyzerScriptPath)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +176,7 @@ func BuildApplicationArtifacts(opts BuildApplicationOptions) (res *BuildApplicat
 			return nil, fmt.Errorf("StebeLayerExporter script %q not found: %w", exporterScript, statErr)
 		}
 
-		cmd := exec.Command(exporterScript, absAppDir, stagingDir)
+		cmd := exec.Command(exporterScript, swiftTarget, stagingDir)
 		cmd.Env = append(os.Environ(),
 			"STEBE_AST_REPORT_PATH="+astPath,
 			"STEBE_SKIP_VISUAL_PROOF=1",
@@ -230,7 +239,7 @@ func BuildApplicationArtifacts(opts BuildApplicationOptions) (res *BuildApplicat
 	)
 
 	// 5. Convert *.element_boxes.json -> *.element_boxes.pb and populate RenderedFragments.
-	fragmentRefs, boxCount, err := collectAndConvertRenderedArtifacts(stagingDir, parityByFragment)
+	fragmentRefs, boxCount, _, err := collectAndConvertRenderedArtifacts(stagingDir, parityByFragment)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +284,174 @@ func BuildApplicationArtifacts(opts BuildApplicationOptions) (res *BuildApplicat
 	return res, nil
 }
 
+// buildStebeLangApplicationArtifacts runs the fast, single-source `.stebe` pipeline:
+//   1. `stebe-lang` compiles SwiftUI modules, clean `<Product>.app`, `app_graph.pb`, `map.txt`,
+//      `app.sig`, and export-only `StebeStoryboardHost.swift`, then runs `<source>/Tests/` contract tests.
+//   2. Decodes `app_graph.pb` directly into `ApplicationScreenGraph` & `SampleDataScenarioManifest`.
+//   3. Unless `--skip-render`, runs `run_stebe_storyboard.sh` to capture native PNGs + foreground-only
+//      `element_boxes`, converts them to `.pb`, and runs `optical_redline.swift` -> `layout.txt` + `layout.png`.
+//   4. Publishes atomically while preserving `stebe-lang`'s single-source `map.txt` and `app.sig`.
+func buildStebeLangApplicationArtifacts(
+	opts BuildApplicationOptions,
+	absAppDir string,
+	absOutDir string,
+	stagingDir string,
+	rendersDir string,
+	sourceHash string,
+	buildID string,
+	nowMs int64,
+) (*BuildApplicationResult, error) {
+	work, err := os.MkdirTemp("", "stebe-app-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(work)
+
+	prep, err := stebelang.PrepareApplicationSwift(absAppDir, stagingDir, work)
+	if err != nil {
+		return nil, err
+	}
+	swiftTarget := prep.AppSource
+
+	compiledGraph, err := stebelang.DecodeCompiledGraphFile(filepath.Join(stagingDir, "app_graph.pb"))
+	if err != nil {
+		return nil, fmt.Errorf("decode compiled app_graph.pb: %w", err)
+	}
+
+	res := &BuildApplicationResult{
+		BuildID:         buildID,
+		OutputDirectory: absOutDir,
+	}
+
+	// Run simulator product build + contract tests concurrently with native storyboard capture.
+	productErrCh := make(chan error, 1)
+	go func() {
+		productErrCh <- stebelang.BuildProductAndRunTests(absAppDir, prep)
+	}()
+
+	var renderErr error
+	if opts.SkipRender {
+		res.RenderSkipped = true
+	} else if opts.PreRenderedBoxesDir != "" {
+		if copyErr := copyDirectoryContents(opts.PreRenderedBoxesDir, rendersDir); copyErr != nil {
+			renderErr = fmt.Errorf("copy pre-rendered fixtures: %w", copyErr)
+		}
+		res.RenderSkipped = false
+	} else {
+		storyboardHost := filepath.Join(stagingDir, "StebeStoryboardHost.swift")
+		if _, statErr := os.Stat(storyboardHost); statErr != nil {
+			altHost := filepath.Join(stagingDir, "swift", "StebeStoryboardHost.swift")
+			if _, altErr := os.Stat(altHost); altErr == nil {
+				storyboardHost = altHost
+			} else {
+				renderErr = fmt.Errorf("StebeStoryboardHost.swift not emitted by stebe-lang in %s", stagingDir)
+			}
+		}
+
+		if renderErr == nil {
+			storyboardScript := opts.ExporterScriptPath
+			if storyboardScript == "" {
+				scriptName := "run_stebe_storyboard.sh"
+				if strings.EqualFold(os.Getenv("STEBE_RENDERER"), "simulator") {
+					scriptName = "run_stebe_sim_storyboard.sh"
+				}
+				storyboardScript = analyzer.ResolveRepoScriptPath(absAppDir, filepath.Join("swift", "StebeLayerExporter", scriptName))
+			}
+			if storyboardScript == "" {
+				renderErr = fmt.Errorf("Stebe storyboard script not found; pass --skip-render for static graph output")
+			} else if _, statErr := os.Stat(storyboardScript); statErr != nil {
+				renderErr = fmt.Errorf("Stebe storyboard script %q not found: %w", storyboardScript, statErr)
+			} else {
+				cmd := exec.Command(storyboardScript, swiftTarget, storyboardHost, stagingDir)
+				outBytes, execErr := cmd.CombinedOutput()
+				res.ExporterInvoked = true
+				res.ExporterOutput = string(outBytes)
+				if execErr != nil {
+					renderErr = fmt.Errorf("Stebe storyboard capture failed (%s): %w\n%s", storyboardScript, execErr, string(outBytes))
+				}
+			}
+		}
+	}
+
+	productErr := <-productErrCh
+	if productErr != nil {
+		return nil, productErr
+	}
+	if renderErr != nil {
+		return nil, renderErr
+	}
+
+	graph, scenarioManifest := stebelang.BuildScreenGraphFromCompiled(
+		compiledGraph,
+		absAppDir,
+		sourceHash,
+		buildID,
+		nowMs,
+		res.RenderSkipped,
+	)
+
+	fragmentRefs, boxCount, boxesBySiteState, err := collectAndConvertRenderedArtifacts(stagingDir, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !res.RenderSkipped && boxCount == 0 {
+		return nil, fmt.Errorf("Stebe storyboard host emitted zero *.element_boxes.json files in %s", rendersDir)
+	}
+	stebelang.ReconcileGraphWithRenderedArtifacts(graph, scenarioManifest, fragmentRefs, boxesBySiteState)
+	res.InspectedRenderedBoxSets = boxCount
+
+	if !res.RenderSkipped {
+		if _, mErr := os.Stat(filepath.Join(rendersDir, "render_manifest.json")); mErr == nil {
+			if err := stebelang.InspectLayout(rendersDir, stagingDir); err != nil {
+				return nil, err
+			}
+			graph.AllScreensContactSheetPath = "layout.png"
+			res.ContactSheetPath = filepath.Join(absOutDir, "layout.png")
+		}
+	}
+
+	if err := writeProtoAndJSON(stagingDir, "application_screen_graph", graph); err != nil {
+		return nil, err
+	}
+	if err := writeProtoAndJSON(stagingDir, "sample_data_scenarios", scenarioManifest); err != nil {
+		return nil, err
+	}
+
+	// Preserve `stebe-lang`'s single-source map.txt without appending contradictory crawler output.
+	if _, statErr := os.Stat(filepath.Join(stagingDir, "map.txt")); statErr != nil {
+		mapTxt := FormatApplicationGraphMap(graph)
+		if err := os.WriteFile(filepath.Join(stagingDir, "map.txt"), []byte(mapTxt), 0o644); err != nil {
+			return nil, fmt.Errorf("write map.txt: %w", err)
+		}
+	}
+	if sigInfo, statErr := os.Stat(filepath.Join(stagingDir, "app.sig")); statErr == nil && !sigInfo.IsDir() {
+		res.SignatureIndexPath = filepath.Join(absOutDir, "app.sig")
+	}
+
+	latest, err := analyzer.ComputeSourceTreeHash(absAppDir)
+	if err != nil {
+		return nil, err
+	}
+	if latest != sourceHash {
+		return nil, fmt.Errorf("Stebe sources changed during build")
+	}
+
+	if err := atomicSwapPublishedOutput(stagingDir, absOutDir); err != nil {
+		return nil, fmt.Errorf("publish artifacts to %q: %w", absOutDir, err)
+	}
+	writeExternalBuildStatus(absOutDir, ExternalBuildStatusFile{
+		Status:          "ok",
+		BuildID:         buildID,
+		SourceTreeHash:  sourceHash,
+		UpdatedAtUnixMs: nowMs,
+	})
+
+	res.Graph = graph
+	res.ScenarioManifest = scenarioManifest
+	res.PublishedSnapshot = true
+	return res, nil
+}
+
 // LoadOrCompileGraphAndAst loads compiled artifacts from `<outDir>` if present and up-to-date,
 // otherwise runs SwiftSyntax AST analysis (and merges any existing `derived_runtime_manifest.json`).
 func LoadOrCompileGraphAndAst(appDir, explicitOutDir string) (*stebev1.ApplicationScreenGraph, *analyzer.AstAnalysisReport, error) {
@@ -297,6 +474,9 @@ func LoadOrCompileGraphAndAst(appDir, explicitOutDir string) (*stebev1.Applicati
 	if pbBytes, rErr := os.ReadFile(pbPath); rErr == nil {
 		var graph stebev1.ApplicationScreenGraph
 		if proto.Unmarshal(pbBytes, &graph) == nil && graph.SourceTreeHash == currentHash {
+			if stebelang.IsProject(absAppDir) {
+				return &graph, nil, nil
+			}
 			var astReport *analyzer.AstAnalysisReport
 			if astBytes, aErr := os.ReadFile(astPath); aErr == nil {
 				var parsedAst analyzer.AstAnalysisReport
@@ -309,6 +489,25 @@ func LoadOrCompileGraphAndAst(appDir, explicitOutDir string) (*stebev1.Applicati
 			}
 			return &graph, astReport, nil
 		}
+	}
+
+	if stebelang.IsProject(absAppDir) {
+		tmpOut, tErr := os.MkdirTemp("", "stebe-map-compile-")
+		if tErr != nil {
+			return nil, nil, tErr
+		}
+		defer os.RemoveAll(tmpOut)
+		if rErr := stebelang.Run("build", absAppDir, tmpOut); rErr != nil {
+			return nil, nil, rErr
+		}
+		compiledGraph, dErr := stebelang.DecodeCompiledGraphFile(filepath.Join(tmpOut, "app_graph.pb"))
+		if dErr != nil {
+			return nil, nil, dErr
+		}
+		nowMs := time.Now().UnixMilli()
+		buildID := fmt.Sprintf("b-%s-%d", currentHash[:8], nowMs%1000000)
+		graph, _ := stebelang.BuildScreenGraphFromCompiled(compiledGraph, absAppDir, currentHash, buildID, nowMs, true)
+		return graph, nil, nil
 	}
 
 	// Fallback: run fresh SwiftSyntax AST pass and merge cached derived_runtime_manifest.json if present.
@@ -332,7 +531,7 @@ func LoadOrCompileGraphAndAst(appDir, explicitOutDir string) (*stebev1.Applicati
 func collectAndConvertRenderedArtifacts(
 	absStagingDir string,
 	parityByFragment map[string]visualproof.ScreenParityResult,
-) ([]*stebev1.RenderedScreenFragmentRef, int, error) {
+) ([]*stebev1.RenderedScreenFragmentRef, int, map[string]*stebev1.RenderedScreenElementBoxes, error) {
 	var boxJSONPaths []string
 	fragmentHTMLSet := map[string]string{}
 
@@ -351,30 +550,31 @@ func collectAndConvertRenderedArtifacts(
 		return nil
 	})
 	if err != nil {
-		return nil, 0, fmt.Errorf("scan rendered artifacts: %w", err)
+		return nil, 0, nil, fmt.Errorf("scan rendered artifacts: %w", err)
 	}
 	sort.Strings(boxJSONPaths)
 
 	unmarshaler := protojson.UnmarshalOptions{DiscardUnknown: true}
 	var refs []*stebev1.RenderedScreenFragmentRef
+	boxesBySiteState := map[string]*stebev1.RenderedScreenElementBoxes{}
 
 	for _, jsonPath := range boxJSONPaths {
 		rawJSON, rErr := os.ReadFile(jsonPath)
 		if rErr != nil {
-			return nil, 0, fmt.Errorf("read %s: %w", jsonPath, rErr)
+			return nil, 0, nil, fmt.Errorf("read %s: %w", jsonPath, rErr)
 		}
 		var boxes stebev1.RenderedScreenElementBoxes
 		if uErr := unmarshaler.Unmarshal(rawJSON, &boxes); uErr != nil {
-			return nil, 0, fmt.Errorf("unmarshal %s: %w", filepath.Base(jsonPath), uErr)
+			return nil, 0, nil, fmt.Errorf("unmarshal %s: %w", filepath.Base(jsonPath), uErr)
 		}
 
 		pbPath := strings.TrimSuffix(jsonPath, ".json") + ".pb"
 		pbBytes, mErr := proto.Marshal(&boxes)
 		if mErr != nil {
-			return nil, 0, fmt.Errorf("marshal %s: %w", filepath.Base(pbPath), mErr)
+			return nil, 0, nil, fmt.Errorf("marshal %s: %w", filepath.Base(pbPath), mErr)
 		}
 		if wErr := os.WriteFile(pbPath, pbBytes, 0o644); wErr != nil {
-			return nil, 0, fmt.Errorf("write %s: %w", filepath.Base(pbPath), wErr)
+			return nil, 0, nil, fmt.Errorf("write %s: %w", filepath.Base(pbPath), wErr)
 		}
 
 		relJSON, _ := filepath.Rel(absStagingDir, jsonPath)
@@ -394,6 +594,11 @@ func collectAndConvertRenderedArtifacts(
 				sum := sha256.Sum256(rawHTML)
 				contentHash = hex.EncodeToString(sum[:])[:16]
 			}
+		} else if refPngRel != "" {
+			if rawPNG, pErr := os.ReadFile(filepath.Join(absStagingDir, filepath.FromSlash(refPngRel))); pErr == nil {
+				sum := sha256.Sum256(rawPNG)
+				contentHash = hex.EncodeToString(sum[:])[:16]
+			}
 		}
 
 		browserPngRel := ""
@@ -401,6 +606,13 @@ func collectAndConvertRenderedArtifacts(
 		if p, ok := parityByFragment[htmlRel]; ok && p.ErrorMessage == "" {
 			browserPngRel = "renders/" + p.BrowserHtmlPngPath
 			diffPct = p.ContentAreaMeanAbsDiffPct
+		}
+
+		siteStateKey := boxes.ScreenSiteId + "|" + boxes.StateId
+		isBaselineVariant := boxes.DeviceProfileId == "iphone-17-pro" && boxes.Appearance == "light" && (boxes.DynamicTypeSize == "" || boxes.DynamicTypeSize == "default")
+		if _, exists := boxesBySiteState[siteStateKey]; !exists || isBaselineVariant {
+			boxCopy := boxes
+			boxesBySiteState[siteStateKey] = &boxCopy
 		}
 
 		refs = append(refs, &stebev1.RenderedScreenFragmentRef{
@@ -419,7 +631,7 @@ func collectAndConvertRenderedArtifacts(
 		})
 	}
 
-	return refs, len(boxJSONPaths), nil
+	return refs, len(boxJSONPaths), boxesBySiteState, nil
 }
 
 func atomicSwapPublishedOutput(stagingDir, absOutDir string) error {

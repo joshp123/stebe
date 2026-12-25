@@ -1,0 +1,151 @@
+namespace stebe
+
+@derive(Copy, Eq)
+pub enum TokenKind {
+    Ident,
+    Number,
+    HexColor,
+    StringLit,
+    Punct,
+    Arrow,
+    Eof,
+}
+
+pub struct Token {
+    kind: TokenKind,
+    text: str,
+    span: SourceSpan,
+}
+
+pub struct Comment {
+    line: u64,
+    text: str,
+}
+
+pub struct LexResult {
+    tokens: Vec<Token>,
+    comments: Vec<Comment>,
+    line_count: u64,
+}
+
+fn is_ident_start(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_digit(c: u8) -> bool {
+    c >= 48 && c <= 57
+}
+
+fn is_hex_digit(c: u8) -> bool {
+    is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+pub fn lex_source(file: str, src: str) -> LexResult fails { Problem } {
+    let tokens = Vec.new<Token>()
+    let comments = Vec.new<Comment>()
+    let line = 1u64
+    let line_start = 0u64
+    let i = 0u64
+    let n = src.len()
+
+    while i < n {
+        let c = src.byte(i)
+        let begin = i
+        let col = begin - line_start + 1
+
+        if c == 10 {
+            line += 1
+            i += 1
+            line_start = i
+            continue
+        }
+        if c == 32 || c == 9 || c == 13 {
+            i += 1
+            continue
+        }
+        if c == 47 && i + 1 < n && src.byte(i + 1) == 47 {
+            i += 2
+            while i < n && src.byte(i) != 10 { i += 1 }
+            let end_c = i
+            while end_c > begin && (src.byte(end_c - 1) == 13 || src.byte(end_c - 1) == 32 || src.byte(end_c - 1) == 9) {
+                end_c -= 1
+            }
+            comments.push(Comment { line, text: src[begin..end_c].clone() })
+            continue
+        }
+        if c == 34 {
+            i += 1
+            let content_start = i
+            let closed = false
+            while i < n {
+                let ch = src.byte(i)
+                if ch == 10 {
+                    fail err(span_of(file, line, col), "E_LEX", "unterminated string literal")
+                }
+                if ch == 92 && i + 1 < n {
+                    i += 2
+                    continue
+                }
+                if ch == 34 {
+                    let content = src[content_start..i].clone()
+                    i += 1
+                    closed = true
+                    tokens.push(Token { kind: TokenKind.StringLit, text: move content, span: span_of(file, line, col) })
+                    break
+                }
+                i += 1
+            }
+            if !closed {
+                fail err(span_of(file, line, col), "E_LEX", "unterminated string literal")
+            }
+            continue
+        }
+        if c == 35 {
+            i += 1
+            while i < n && is_hex_digit(src.byte(i)) { i += 1 }
+            let raw = src[begin..i].clone()
+            if raw.len() != 7 {
+                fail err(span_of(file, line, col), "E_HEX", "expected 6-digit hex colour like #161616, got '$raw'")
+            }
+            tokens.push(Token { kind: TokenKind.HexColor, text: move raw, span: span_of(file, line, col) })
+            continue
+        }
+        if is_ident_start(c) {
+            i += 1
+            while i < n && (is_ident_start(src.byte(i)) || is_digit(src.byte(i))) { i += 1 }
+            tokens.push(Token { kind: TokenKind.Ident, text: src[begin..i].clone(), span: span_of(file, line, col) })
+            continue
+        }
+        if is_digit(c) {
+            i += 1
+            while i < n && is_digit(src.byte(i)) { i += 1 }
+            if i + 1 < n && src.byte(i) == 46 && is_digit(src.byte(i + 1)) {
+                i += 1
+                while i < n && is_digit(src.byte(i)) { i += 1 }
+            }
+            tokens.push(Token { kind: TokenKind.Number, text: src[begin..i].clone(), span: span_of(file, line, col) })
+            continue
+        }
+        if c == 46 && i + 2 < n && src.byte(i + 1) == 46 && src.byte(i + 2) == 46 {
+            i += 3
+            tokens.push(Token { kind: TokenKind.Punct, text: "...", span: span_of(file, line, col) })
+            continue
+        }
+        if c == 45 && i + 1 < n && src.byte(i + 1) == 62 {
+            i += 2
+            tokens.push(Token { kind: TokenKind.Arrow, text: "->", span: span_of(file, line, col) })
+            continue
+        }
+        i += 1
+        let ch_str = src[begin..i].clone()
+        if c < 128 && "{}(),:.[]=!$$;?-".contains(ch_str) {
+            tokens.push(Token { kind: TokenKind.Punct, text: move ch_str, span: span_of(file, line, col) })
+            continue
+        }
+        fail err(span_of(file, line, col), "E_LEX", "unexpected character '$ch_str'")
+    }
+
+    let final_lines = if n == 0 { 0u64 } else if src.byte(n - 1) == 10 { line - 1 } else { line }
+    tokens.push(Token { kind: TokenKind.Eof, text: "", span: span_of(file, line, n - line_start + 1) })
+    LexResult { tokens: move tokens, comments: move comments, line_count: final_lines }
+}

@@ -1,0 +1,195 @@
+namespace stebe
+
+pub fn Parser.parse_tokens(mut p: Parser, exported: bool, span: SourceSpan) -> TokensDecl fails { Problem } {
+    p.expect("{")?
+    let colors = Vec.new<ColorToken>()
+    let pairs = Vec.new<ColorPair>()
+    let types = Vec.new<TypeToken>()
+    let spaces = Vec.new<ScalarToken>()
+    let radii = Vec.new<ScalarToken>()
+    let hit_targets = Vec.new<ScalarToken>()
+    let icons = Vec.new<IconToken>()
+
+    while !p.eat("}") {
+        if p.at().text == ";" { p.reject_block_semi()?; continue }
+        let kind = p.expect_ident()?
+        if kind.text == "color" {
+            let name = p.expect_ident()?
+            if p.at().text == "system" {
+                let sys_path = p.parse_dotted_path()?.0
+                let dummy = Token { kind: TokenKind.HexColor, text: "", span: name.span.clone() }
+                colors.push(ColorToken { name: move name, light_hex: dummy.clone(), dark_hex: move dummy, system_name: move sys_path })
+            } else {
+                let light = p.expect_hex()?
+                let dark = p.expect_hex()?
+                colors.push(ColorToken { name: move name, light_hex: move light, dark_hex: move dark, system_name: "" })
+            }
+            p.expect_semi()?
+        } else if kind.text == "pair" {
+            let fg = p.expect_ident()?
+            p.expect("on")?
+            let bg = p.expect_ident()?
+            p.expect_semi()?
+            pairs.push(ColorPair { fg: move fg, bg: move bg, span: kind.span })
+        } else if kind.text == "type" {
+            let name = p.expect_ident()?
+            let pt = 17u64
+            let text_style = ""
+            let weight = Token { kind: TokenKind.Ident, text: "regular", span: name.span.clone() }
+            if p.eat(".") {
+                let st = p.expect_ident()?
+                pt = apple_text_style_default_pt(st.text, st.span)?
+                text_style = st.text
+                if p.at().text == "regular" || p.at().text == "medium" || p.at().text == "semibold"
+                    || p.at().text == "bold" || p.at().text == "heavy" || p.at().text == "black" || p.at().text == "light"
+                {
+                    weight = p.expect_ident()?
+                }
+            } else {
+                pt = p.expect_number()?
+                weight = p.expect_ident()?
+            }
+            let design = ""
+            if p.at().text == "rounded" || p.at().text == "monospaced" || p.at().text == "condensed" {
+                design = p.expect_ident()?.text
+            }
+            let is_custom = p.eat("custom")
+            p.expect("rank")?
+            let rank = p.expect_number()?
+            p.expect_semi()?
+            types.push(TypeToken { name: move name, point_size: pt, text_style: move text_style, weight: move weight, design: move design, is_custom, rank })
+        } else if kind.text == "space" {
+            let name = p.expect_ident()?
+            let val = p.expect_number()?
+            p.expect_semi()?
+            spaces.push(ScalarToken { name: move name, value: val })
+        } else if kind.text == "radius" {
+            let name = p.expect_ident()?
+            let val = p.expect_number()?
+            p.expect_semi()?
+            radii.push(ScalarToken { name: move name, value: val })
+        } else if kind.text == "hitTarget" {
+            let name = p.expect_ident()?
+            let val = p.expect_number()?
+            p.expect_semi()?
+            hit_targets.push(ScalarToken { name: move name, value: val })
+        } else if kind.text == "icon" {
+            let name = p.expect_ident()?
+            let sym = p.at()
+            if sym.kind != TokenKind.StringLit {
+                fail err(sym.span, "E_PARSE", "icon token '${name.text}' expects SF Symbol string literal")
+            }
+            p.pos += 1
+            p.expect_semi()?
+            icons.push(IconToken { name: move name, symbol: move sym })
+        } else {
+            fail err(kind.span, "E_PARSE", "unknown token kind '${kind.text}'")
+        }
+    }
+
+    TokensDecl {
+        exported, span: span.clone(), colors: move colors, pairs: move pairs,
+        types: move types, spaces: move spaces, radii: move radii, hit_targets: move hit_targets,
+        icons: move icons,
+    }
+}
+
+pub fn Parser.parse_role(mut p: Parser, exported: bool) -> RoleDecl fails { Problem } {
+    let name = p.expect_ident()?
+    p.expect("{")?
+    let type_tok: Option<Token> = .None
+    let color_tok: Option<Token> = .None
+    let fill_tok: Option<Token> = .None
+    let border_tok: Option<Token> = .None
+    let hit_tok: Option<Token> = .None
+    let rad_tok: Option<Token> = .None
+    let pad_h_tok: Option<Token> = .None
+    let pad_v_tok: Option<Token> = .None
+    let shape_kind = ""
+    let button_style = ""
+    let align_kind = ""
+    let full_width = false
+    let uppercase = false
+    let tabular = false
+    let strikethrough = false
+    let line_limit = 0u64
+
+    while !p.eat("}") {
+        let field = p.expect_ident()?
+        p.expect(":")?
+        if field.text == "fullWidth" {
+            full_width = p.expect_ident()?.text == "true"
+        } else if field.text == "uppercase" {
+            uppercase = p.expect_ident()?.text == "true"
+        } else if field.text == "tabular" {
+            tabular = p.expect_ident()?.text == "true"
+        } else if field.text == "strikethrough" {
+            strikethrough = p.expect_ident()?.text == "true"
+        } else if field.text == "lineLimit" {
+            line_limit = p.expect_number()?
+        } else {
+            let val = p.expect_ident()?
+            if field.text == "type" { type_tok = .Some(move val) }
+            else if field.text == "color" { color_tok = .Some(move val) }
+            else if field.text == "fill" { fill_tok = .Some(move val) }
+            else if field.text == "border" { border_tok = .Some(move val) }
+            else if field.text == "minHit" { hit_tok = .Some(move val) }
+            else if field.text == "radius" { rad_tok = .Some(move val) }
+            else if field.text == "padH" { pad_h_tok = .Some(move val) }
+            else if field.text == "padV" { pad_v_tok = .Some(move val) }
+            else if field.text == "shape" { shape_kind = val.text }
+            else if field.text == "buttonStyle" { button_style = val.text }
+            else if field.text == "align" { align_kind = val.text }
+            else { fail err(field.span, "E_PARSE", "unknown role property '${field.text}'") }
+        }
+        if !p.strict_semi { let _ = p.eat(",") }
+        p.expect_semi()?
+    }
+
+    let .Some(tt) = type_tok else { fail err(name.span, "E_ROLE", "role '${name.text}' requires 'type'") }
+    RoleDecl {
+        exported, name: move name, type_token: move tt, color_token: move color_tok,
+        fill_token: move fill_tok, border_token: move border_tok,
+        min_hit_token: move hit_tok, radius_token: move rad_tok,
+        pad_h_token: move pad_h_tok, pad_v_token: move pad_v_tok,
+        shape_kind: move shape_kind, button_style: move button_style,
+        align_kind: move align_kind, full_width, uppercase, tabular, strikethrough, line_limit,
+    }
+}
+
+priv fn apple_text_style_default_pt(style: str, at: SourceSpan) -> u64 fails { Problem } {
+    if style == "largeTitle" { return 34 }
+    if style == "title" { return 28 }
+    if style == "title2" { return 22 }
+    if style == "title3" { return 20 }
+    if style == "headline" { return 17 }
+    if style == "body" { return 17 }
+    if style == "callout" { return 16 }
+    if style == "subheadline" { return 15 }
+    if style == "footnote" { return 13 }
+    if style == "caption" { return 12 }
+    if style == "caption2" { return 11 }
+    fail err(at, "E_PARSE", "unknown Apple text style '.$style'")
+}
+
+pub fn Parser.parse_copy(mut p: Parser, exported: bool) -> CopyDecl fails { Problem } {
+    let name = p.expect_ident()?
+    p.expect("{")?
+    let entries = Vec.new<CopyEntry>()
+    while !p.eat("}") {
+        let key = p.expect_ident()?
+        p.expect("=")?
+        let t = p.at()
+        if t.kind != TokenKind.StringLit {
+            fail err(t.span, "E_PARSE", "copy entry '${key.text}' expects a string literal")
+        }
+        p.pos += 1
+        if !p.strict_semi { let _ = p.eat(",") }
+        p.expect_semi()?
+        entries.push(CopyEntry { key: move key, text: move t })
+    }
+    if entries.is_empty() {
+        fail err(name.span, "E_COPY", "copy block '${name.text}' must declare at least one entry")
+    }
+    CopyDecl { exported, name: move name, entries: move entries }
+}

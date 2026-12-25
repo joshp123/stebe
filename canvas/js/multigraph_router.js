@@ -1,13 +1,18 @@
-// Architectural App-Tree layout and obstacle-free orthogonal connector router.
+// Architectural App-Tree layout and zero-spaghetti orthogonal + progressive-disclosure edge router.
 //
-// Design invariants:
-//   1. One SwiftUI screen struct = one clean iPhone card on the tree (no duplicate micro-state phone towers).
-//   2. Root TabView apps display a top TabView root bus feeding Tier 0 tabs, with presented sheets and
-//      pushed detail screens aligned beneath their caller tabs by barycenter.
-//   3. Navigation-stack apps and focused flows lay out left-to-right as a balanced layered DAG with
-//      parents vertically centered against their children.
-//   4. All connectors route orthogonally with smooth rounded 90-degree corners through dedicated
-//      interval-colored gutter tracks so lines never cross through or behind phone frames.
+// Core principles:
+//   1. Classify every screen purely from graph semantics (Root, Pushed, System State, Local Modal/Alert,
+//      Shared Global Modal with >= 3 callers).
+//   2. Automatically pick the layout topology that matches the app's shape and maximizes widescreen readability:
+//        - Root TabView apps: Top TabView bus -> Tabs -> Pushed/Local below -> Shared Modals zone.
+//        - Wide Fan-Out apps (e.g. Reminders: 1 root -> 6 lists): Top-Down architectural tree with
+//          shared trunk bus, System States bay beside Root, local modals directly under parents, and
+//          high-fan-in Shared Sheets & Alerts cleanly grouped in a dedicated architectural zone.
+//        - Deep Chain apps (e.g. SyncUps: List -> Detail -> Transcript / Recording): Horizontal primary
+//          flow spine along Row 0 with each screen's local sheets/alerts hanging directly beneath it in Row 1.
+//   3. Zero spaghetti at rest: primary tree edges, local modal buses, and system state links draw cleanly
+//      with zero crossings; high-fan-in shared-modal edges and secondary cross-links route as smooth curves
+//      tagged `tier: "secondary"` so they illuminate instantaneously on hover/focus or in "All edges" mode.
 
 export function adaptTriggerFrameToDevice(framePt, deviceProfile) {
   if (!framePt) return null;
@@ -54,6 +59,33 @@ export function selectCanonicalStates(states) {
   return canonical;
 }
 
+export function isAlertScreen(site, edges = []) {
+  if (!site) return false;
+  if (site.screenSiteId && site.screenSiteId.includes(".alert.")) return true;
+  if (/\bAlert$/i.test(site.displayTitle || "")) return true;
+  if (site.presentationKind === "modal_sheet" && edges.length > 0) {
+    const incoming = edges.filter((e) => e.targetScreenSiteId === site.screenSiteId);
+    if (
+      incoming.length > 0 &&
+      incoming.every((e) => e.transitionKind === "NAVIGATION_TRANSITION_KIND_POPOVER")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function formatCleanScreenTitle(site, isAlert = false) {
+  let title = (site?.displayTitle || site?.swiftTypeName || site?.screenSiteId || "Screen").trim();
+  if (site?.presentationKind === "modal_sheet") {
+    title = title.replace(/^Open\s+/i, "");
+  }
+  if (isAlert) {
+    title = title.replace(/\s+Alert$/i, "");
+  }
+  return title || site?.displayTitle || "Screen";
+}
+
 export function formatCleanEdgeLabel(rawLabel) {
   if (!rawLabel) return "Open";
   let cleaned = String(rawLabel)
@@ -61,7 +93,6 @@ export function formatCleanEdgeLabel(rawLabel) {
     .replace(/\s+/g, " ")
     .trim();
 
-  // Collapse multi-field accessibility dumps (leading quantities or comma-joined card subtitles)
   if (cleaned.includes(",")) {
     const parts = cleaned
       .split(",")
@@ -89,7 +120,7 @@ export function formatCleanEdgeLabel(rawLabel) {
   return cleaned;
 }
 
-export function buildRoundedOrthogonalPath(points, cornerRadius = 16) {
+export function buildRoundedOrthogonalPath(points, cornerRadius = 18) {
   if (!points || points.length === 0) return "";
   const simplified = [points[0]];
   for (let i = 1; i < points.length; i++) {
@@ -147,37 +178,232 @@ export function buildRoundedOrthogonalPath(points, cornerRadius = 16) {
   return d;
 }
 
-function assignNonOverlappingTracks(intervals, pad = 28) {
-  // Each item has { min, max }. Returns track index (0..K-1) and totalTracks K.
-  const indexed = intervals.map((iv, idx) => ({
-    idx,
-    min: Math.min(iv.min, iv.max) - pad,
-    max: Math.max(iv.min, iv.max) + pad,
-  }));
-  indexed.sort((a, b) => a.min - b.min || a.max - b.max);
+function buildSmoothCurvePath(x1, y1, x2, y2, orientation = "vertical", bow = 0) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  if (orientation === "vertical") {
+    const ctrl = Math.max(64, Math.min(240, Math.abs(dy) * 0.45));
+    const c1x = x1 + bow;
+    const c1y = y1 + (dy >= 0 ? ctrl : -ctrl);
+    const c2x = x2 + bow;
+    const c2y = y2 - (dy >= 0 ? ctrl : -ctrl);
+    const midX = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
+    const midY = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2;
+    return {
+      pathD: `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`,
+      labelX: midX,
+      labelY: midY,
+    };
+  }
+  const ctrl = Math.max(64, Math.min(220, Math.abs(dx) * 0.45));
+  const c1x = x1 + (dx >= 0 ? ctrl : -ctrl);
+  const c1y = y1 + bow;
+  const c2x = x2 - (dx >= 0 ? ctrl : -ctrl);
+  const c2y = y2 + bow;
+  const midX = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
+  const midY = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2;
+  return {
+    pathD: `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`,
+    labelX: midX,
+    labelY: midY,
+  };
+}
 
-  const trackEnds = [];
-  const assigned = new Array(intervals.length).fill(0);
-
-  for (const item of indexed) {
-    let placedTrack = -1;
-    for (let t = 0; t < trackEnds.length; t++) {
-      if (item.min >= trackEnds[t]) {
-        placedTrack = t;
-        trackEnds[t] = item.max;
-        break;
-      }
+function deduplicateScreenPairs(edges, activeStateBySite) {
+  const groupsByPair = new Map();
+  for (const e of edges) {
+    if (e.sourceScreenSiteId === e.targetScreenSiteId) continue;
+    if (e.transitionKind === "NAVIGATION_TRANSITION_KIND_DISMISS") continue;
+    if (e.isCycleBackEdge) continue;
+    const pairKey = `${e.sourceScreenSiteId}->${e.targetScreenSiteId}`;
+    if (!groupsByPair.has(pairKey)) {
+      groupsByPair.set(pairKey, []);
     }
-    if (placedTrack === -1) {
-      placedTrack = trackEnds.length;
-      trackEnds.push(item.max);
-    }
-    assigned[item.idx] = placedTrack;
+    groupsByPair.get(pairKey).push(e);
   }
 
+  const chosen = [];
+  for (const [, group] of groupsByPair.entries()) {
+    const srcSid = group[0].sourceScreenSiteId;
+    const activeSrcState = activeStateBySite.get(srcSid);
+    const fromActive = activeSrcState ? group.filter((e) => e.sourceStateId === activeSrcState) : [];
+    const pool = fromActive.length > 0 ? fromActive : group;
+    const verified = pool.filter((e) => e.verificationSource !== "static_ast_only");
+    const candidates = verified.length > 0 ? verified : pool;
+    const concise = candidates.find((e) => {
+      const raw = (e.humanLabel || "").trim();
+      return raw.length >= 2 && raw.length <= 28 && !/^\d+([.,]\d+)?\s*(g|kg|ml|tbsp|tsp)$/i.test(raw);
+    });
+    const primary = concise || candidates[0];
+    const distinctLabels = new Set(group.map((g) => formatCleanEdgeLabel(g.humanLabel)));
+    chosen.push({
+      primary,
+      group,
+      extraTriggerCount: Math.max(0, distinctLabels.size - 1),
+    });
+  }
+  return chosen;
+}
+
+function makeNode({
+  site,
+  nodeKey,
+  x,
+  y,
+  phoneW,
+  phoneH,
+  headerH,
+  states,
+  canonicalStates,
+  role,
+  isAlert,
+  sharedCallerCount = 0,
+  isStateNode = false,
+  focusedStateId = null,
+  column = 0,
+  tier = 0,
+}) {
   return {
-    tracks: assigned,
-    totalTracks: Math.max(1, trackEnds.length),
+    nodeKey: nodeKey || site.screenSiteId,
+    screenSiteId: site.screenSiteId,
+    focusedStateId,
+    site,
+    role,
+    isAlert,
+    sharedCallerCount,
+    cleanTitle: formatCleanScreenTitle(site, isAlert),
+    column,
+    tier,
+    x,
+    y,
+    width: phoneW,
+    height: headerH + phoneH,
+    bezelX: x,
+    bezelY: y + headerH,
+    phoneW,
+    phoneH,
+    states: states || [],
+    canonicalStates: canonicalStates || [],
+    isStateNode,
+  };
+}
+
+function createZoneFrame(id, title, subtitle, nodes, variant = "shared") {
+  if (!nodes || nodes.length === 0) return null;
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity;
+  for (const n of nodes) {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + n.width);
+    maxY = Math.max(maxY, n.y + n.height);
+  }
+  const padX = 36;
+  const padTop = 64;
+  const padBottom = 34;
+  return {
+    id,
+    title,
+    subtitle,
+    variant,
+    x: minX - padX,
+    y: minY - padTop,
+    width: maxX - minX + padX * 2,
+    height: maxY - minY + padTop + padBottom,
+  };
+}
+
+function routeOrthogonalTrunkEdges(parentNode, childEdges, tier, busYOverride = null) {
+  const results = [];
+  if (childEdges.length === 0) return results;
+
+  const sorted = [...childEdges].sort((a, b) => a.dstNode.x - b.dstNode.x);
+  const srcCenterX = parentNode.bezelX + parentNode.phoneW * 0.5;
+  const srcBottomY = parentNode.bezelY + parentNode.phoneH;
+  const minDstTopY = Math.min(...sorted.map((c) => c.dstNode.y - 10));
+  const busY = busYOverride !== null ? busYOverride : srcBottomY + (minDstTopY - srcBottomY) * 0.44;
+
+  for (const item of sorted) {
+    const dstCenterX = item.dstNode.bezelX + item.dstNode.phoneW * 0.5;
+    const dstTopY = item.dstNode.y - 10;
+    const isStraight = Math.abs(srcCenterX - dstCenterX) < 3;
+    const waypoints = isStraight
+      ? [
+          { x: srcCenterX, y: srcBottomY },
+          { x: dstCenterX, y: dstTopY },
+        ]
+      : [
+          { x: srcCenterX, y: srcBottomY },
+          { x: srcCenterX, y: busY },
+          { x: dstCenterX, y: busY },
+          { x: dstCenterX, y: dstTopY },
+        ];
+
+    results.push({
+      edge: item.primary,
+      groupedEdges: item.group,
+      cleanLabel: formatCleanEdgeLabel(item.primary.humanLabel),
+      extraCount: item.extraTriggerCount,
+      tier,
+      isReturn: false,
+      isUnverified: item.primary.verificationSource === "static_ast_only",
+      x1: srcCenterX,
+      y1: srcBottomY,
+      x2: dstCenterX,
+      y2: dstTopY,
+      pathD: buildRoundedOrthogonalPath(waypoints, 18),
+      labelX: dstCenterX,
+      labelY: isStraight ? srcBottomY + (dstTopY - srcBottomY) * 0.52 : busY + (dstTopY - busY) * 0.52,
+      showPill: item.primary.verificationSource !== "static_ast_only",
+    });
+  }
+  return results;
+}
+
+function routeSecondaryCurveEdge(item, srcNode, dstNode, pairIndex = 0, pairTotal = 1) {
+  const srcCx = srcNode.bezelX + srcNode.phoneW * 0.5;
+  const srcCy = srcNode.bezelY + srcNode.phoneH * 0.5;
+  const dstCx = dstNode.bezelX + dstNode.phoneW * 0.5;
+  const dstCy = dstNode.bezelY + dstNode.phoneH * 0.5;
+
+  const spread = (pairIndex - (pairTotal - 1) * 0.5) * 34;
+
+  let x1, y1, x2, y2, orientation;
+  if (Math.abs(dstCy - srcCy) > Math.abs(dstCx - srcCx) * 0.45) {
+    orientation = "vertical";
+    const goingDown = dstCy >= srcCy;
+    x1 = srcCx + spread * 0.6;
+    y1 = goingDown ? srcNode.bezelY + srcNode.phoneH : srcNode.y - 8;
+    x2 = dstCx + spread;
+    y2 = goingDown ? dstNode.y - 10 : dstNode.bezelY + dstNode.phoneH + 6;
+  } else {
+    orientation = "horizontal";
+    const goingRight = dstCx >= srcCx;
+    x1 = goingRight ? srcNode.bezelX + srcNode.phoneW : srcNode.bezelX;
+    y1 = srcCy + spread;
+    x2 = goingRight ? dstNode.bezelX - 8 : dstNode.bezelX + dstNode.phoneW + 8;
+    y2 = dstCy + spread;
+  }
+
+  const curve = buildSmoothCurvePath(x1, y1, x2, y2, orientation, spread * 0.45);
+  return {
+    edge: item.primary,
+    groupedEdges: item.group,
+    cleanLabel: formatCleanEdgeLabel(item.primary.humanLabel),
+    extraCount: item.extraTriggerCount,
+    tier: "secondary",
+    isReturn: false,
+    isUnverified: item.primary.verificationSource === "static_ast_only",
+    x1,
+    y1,
+    x2,
+    y2,
+    pathD: curve.pathD,
+    labelX: curve.labelX,
+    labelY: curve.labelY,
+    showPill: item.primary.verificationSource !== "static_ast_only",
   };
 }
 
@@ -193,7 +419,7 @@ export function computeAppTreeLayout({
   const bezelPad = 12;
   const phoneW = (deviceProfile?.logicalWidthPt || 402) + bezelPad * 2;
   const phoneH = (deviceProfile?.logicalHeightPt || 874) + bezelPad * 2;
-  const headerH = 44;
+  const headerH = 54;
   const nodeH = headerH + phoneH;
 
   const siteById = new Map();
@@ -270,7 +496,7 @@ export function computeAppTreeLayout({
     (sid) => siteById.get(sid)?.presentationKind !== "static_unreached"
   );
 
-  // Single-screen apps (only 1 mounted screen struct with multiple distinct modes) fan out up to 4 canonical modes
+  // Single-screen apps fan out up to 4 canonical states
   if (mountedSiteIds.length === 1) {
     const loneSid = mountedSiteIds[0];
     const canonical = canonicalStatesBySite.get(loneSid) || [];
@@ -282,11 +508,13 @@ export function computeAppTreeLayout({
         phoneW,
         phoneH,
         headerH,
-        nodeH,
       });
     }
   }
 
+  const pairItems = deduplicateScreenPairs(scenarioEdges, activeStateBySite);
+
+  // TabView multi-tab architecture
   if (!activeFlow && rootTabSites.length >= 2) {
     return computeTabHierarchyTree({
       graph,
@@ -295,8 +523,8 @@ export function computeAppTreeLayout({
       siteById,
       statesBySite,
       canonicalStatesBySite,
+      pairItems,
       scenarioEdges,
-      activeStateBySite,
       phoneW,
       phoneH,
       headerH,
@@ -304,62 +532,955 @@ export function computeAppTreeLayout({
     });
   }
 
-  return computeLayeredScreenFlowTree({
-    activeFlow,
-    includedSiteIds,
-    rootTabSites,
-    regionRankBySite,
+  // Classify screens into architectural roles
+  const unmountedIds = includedSiteIds.filter(
+    (sid) => siteById.get(sid)?.presentationKind === "static_unreached"
+  );
+
+  const primaryRootIds = [];
+  if (activeFlow?.entryScreenSiteId && mountedSiteIds.includes(activeFlow.entryScreenSiteId)) {
+    primaryRootIds.push(activeFlow.entryScreenSiteId);
+  } else {
+    for (const reg of graph.regions || []) {
+      for (const rsid of reg.rootScreenSiteIds || []) {
+        if (mountedSiteIds.includes(rsid) && !primaryRootIds.includes(rsid)) {
+          primaryRootIds.push(rsid);
+        }
+      }
+    }
+    if (primaryRootIds.length === 0) {
+      const firstRoot = mountedSiteIds.find(
+        (sid) =>
+          siteById.get(sid)?.presentationKind === "root_screen" ||
+          siteById.get(sid)?.presentationKind === "root_tab"
+      );
+      if (firstRoot) primaryRootIds.push(firstRoot);
+      else if (mountedSiteIds.length > 0) primaryRootIds.push(mountedSiteIds[0]);
+    }
+  }
+  const primaryRootSet = new Set(primaryRootIds);
+
+  // Identify System States (non-entry root screens only reachable via REPLACE)
+  const systemStateIds = [];
+  const systemStateSet = new Set();
+  for (const sid of mountedSiteIds) {
+    if (primaryRootSet.has(sid)) continue;
+    const site = siteById.get(sid);
+    if (site?.presentationKind !== "root_screen") continue;
+    const incoming = pairItems.filter((it) => it.primary.targetScreenSiteId === sid);
+    const hasNavPush = incoming.some(
+      (it) =>
+        it.primary.transitionKind === "NAVIGATION_TRANSITION_KIND_PUSH" ||
+        it.primary.transitionKind === "NAVIGATION_TRANSITION_KIND_SHEET"
+    );
+    if (!hasNavPush) {
+      systemStateSet.add(sid);
+      systemStateIds.push(sid);
+    }
+  }
+
+  // Identify Modal / Alert screens vs Primary Navigation screens
+  const modalIds = [];
+  const modalSet = new Set();
+  const primaryNavIds = [];
+  const primaryNavSet = new Set();
+
+  for (const sid of mountedSiteIds) {
+    if (systemStateSet.has(sid)) continue;
+    const site = siteById.get(sid);
+    if (site?.presentationKind === "modal_sheet" && !primaryRootSet.has(sid)) {
+      modalSet.add(sid);
+      modalIds.push(sid);
+    } else {
+      primaryNavSet.add(sid);
+      primaryNavIds.push(sid);
+    }
+  }
+
+  // Compute primary navigation BFS depths
+  const depthByPrimary = new Map();
+  const primaryParentBySite = new Map();
+  const bfsQueue = [];
+  for (const rid of primaryRootIds) {
+    depthByPrimary.set(rid, 0);
+    bfsQueue.push(rid);
+  }
+  while (bfsQueue.length > 0) {
+    const cur = bfsQueue.shift();
+    const d = depthByPrimary.get(cur) || 0;
+    for (const item of pairItems) {
+      if (item.primary.sourceScreenSiteId !== cur) continue;
+      const dst = item.primary.targetScreenSiteId;
+      if (!primaryNavSet.has(dst) || depthByPrimary.has(dst)) continue;
+      depthByPrimary.set(dst, d + 1);
+      primaryParentBySite.set(dst, cur);
+      bfsQueue.push(dst);
+    }
+  }
+  for (const sid of primaryNavIds) {
+    if (!depthByPrimary.has(sid)) {
+      depthByPrimary.set(sid, 1);
+      if (primaryRootIds[0]) primaryParentBySite.set(sid, primaryRootIds[0]);
+    }
+  }
+
+  // Split modals into Shared Global Modals (fan-in >= 3 distinct primary callers) vs Local Modals
+  const sharedModalIds = [];
+  const sharedModalSet = new Set();
+  const localModalOwnerBySite = new Map();
+  const callerCountByModal = new Map();
+
+  for (const mid of modalIds) {
+    const primaryCallers = [];
+    for (const item of pairItems) {
+      if (item.primary.targetScreenSiteId !== mid) continue;
+      const src = item.primary.sourceScreenSiteId;
+      if (primaryNavSet.has(src) && !primaryCallers.includes(src)) {
+        primaryCallers.push(src);
+      }
+    }
+    const allCallers = [];
+    for (const item of pairItems) {
+      if (item.primary.targetScreenSiteId !== mid) continue;
+      const src = item.primary.sourceScreenSiteId;
+      if (!allCallers.includes(src)) allCallers.push(src);
+    }
+    callerCountByModal.set(mid, primaryCallers.length || allCallers.length);
+
+    if (primaryCallers.length >= 3) {
+      sharedModalSet.add(mid);
+      sharedModalIds.push(mid);
+    } else {
+      // Assign local modal to its deepest primary caller so it hangs directly under its closest context
+      const sortedCallers = [...primaryCallers].sort(
+        (a, b) => (depthByPrimary.get(b) ?? -1) - (depthByPrimary.get(a) ?? -1)
+      );
+      localModalOwnerBySite.set(mid, sortedCallers[0] || allCallers[0] || primaryRootIds[0]);
+    }
+  }
+
+  // Measure primary navigation tree shape (depth vs max breadth per level)
+  const primaryByDepth = new Map();
+  let maxDepth = 0;
+  let maxBreadth = 0;
+  for (const sid of primaryNavIds) {
+    const d = depthByPrimary.get(sid) || 0;
+    maxDepth = Math.max(maxDepth, d);
+    if (!primaryByDepth.has(d)) primaryByDepth.set(d, []);
+    primaryByDepth.get(d).push(sid);
+    maxBreadth = Math.max(maxBreadth, primaryByDepth.get(d).length);
+  }
+
+  const commonCtx = {
     siteById,
     statesBySite,
     canonicalStatesBySite,
+    pairItems,
     scenarioEdges,
-    activeStateBySite,
+    primaryRootIds,
+    primaryNavIds,
+    primaryNavSet,
+    depthByPrimary,
+    primaryParentBySite,
+    primaryByDepth,
+    systemStateIds,
+    systemStateSet,
+    sharedModalIds,
+    sharedModalSet,
+    localModalOwnerBySite,
+    callerCountByModal,
+    unmountedIds,
     phoneW,
     phoneH,
     headerH,
     nodeH,
-  });
+  };
+
+  // Auto-select the cleanest widescreen architectural orientation:
+  //   - Deep narrow chain (depth >= 2 & breadth <= 3, e.g. SyncUps): Horizontal Primary Spine + Hanging Modals
+  //   - Wide fan-out tree (breadth >= 4 or depth <= 1, e.g. Reminders): Top-Down Architectural Tree
+  if (maxDepth >= 2 && maxBreadth <= 3) {
+    return computeHorizontalSpineLayout(commonCtx);
+  }
+  return computeTopDownArchitecturalTree(commonCtx);
 }
 
-// Picks one clean representative edge per (sourceScreenSiteId -> targetScreenSiteId) pair,
-// preferring transitions originating from the source screen's currently active state.
-function deduplicateScreenPairs(edges, activeStateBySite) {
-  const groupsByPair = new Map();
-  for (const e of edges) {
-    if (e.sourceScreenSiteId === e.targetScreenSiteId) continue;
-    if (e.transitionKind === "NAVIGATION_TRANSITION_KIND_DISMISS") continue;
-    if (e.isCycleBackEdge) continue;
-    const pairKey = `${e.sourceScreenSiteId}->${e.targetScreenSiteId}`;
-    if (!groupsByPair.has(pairKey)) {
-      groupsByPair.set(pairKey, []);
+// ---------------------------------------------------------------------------
+// 1. TOP-DOWN ARCHITECTURAL TREE (Wide Fan-Out apps like Apple Reminders)
+// ---------------------------------------------------------------------------
+function computeTopDownArchitecturalTree(ctx) {
+  const {
+    siteById,
+    statesBySite,
+    canonicalStatesBySite,
+    pairItems,
+    scenarioEdges,
+    primaryRootIds,
+    primaryByDepth,
+    systemStateIds,
+    sharedModalIds,
+    localModalOwnerBySite,
+    callerCountByModal,
+    unmountedIds,
+    phoneW,
+    phoneH,
+    headerH,
+    nodeH,
+  } = ctx;
+
+  const nodeMap = new Map();
+  const zones = [];
+  const columnHeaders = [];
+  const routedEdges = [];
+  const handledPairs = new Set();
+
+  const horizGap = 76;
+  const tierVertGap = 176;
+  const startX = 96;
+  const row0Y = 96;
+
+  const depths = Array.from(primaryByDepth.keys()).sort((a, b) => a - b);
+  const maxPrimaryDepth = depths.length ? depths[depths.length - 1] : 0;
+
+  // Compute widest primary row to anchor horizontal centering cleanly
+  let widestRowWidth = phoneW;
+  for (const d of depths) {
+    const list = primaryByDepth.get(d) || [];
+    const w = list.length * phoneW + Math.max(0, list.length - 1) * horizGap;
+    widestRowWidth = Math.max(widestRowWidth, w);
+  }
+  const canvasCenterX = startX + widestRowWidth * 0.5;
+
+  // Place primary tiers 0..maxPrimaryDepth centered horizontally
+  for (const d of depths) {
+    const list = primaryByDepth.get(d) || [];
+    const rowW = list.length * phoneW + Math.max(0, list.length - 1) * horizGap;
+    let cursorX = canvasCenterX - rowW * 0.5;
+    const rowY = row0Y + d * (nodeH + tierVertGap);
+
+    for (let i = 0; i < list.length; i++) {
+      const sid = list[i];
+      const site = siteById.get(sid);
+      const alert = isAlertScreen(site, scenarioEdges);
+      nodeMap.set(
+        sid,
+        makeNode({
+          site,
+          x: cursorX,
+          y: rowY,
+          phoneW,
+          phoneH,
+          headerH,
+          states: statesBySite.get(sid),
+          canonicalStates: canonicalStatesBySite.get(sid),
+          role: d === 0 ? "root" : "primary",
+          isAlert: alert,
+          column: i,
+          tier: d,
+        })
+      );
+      cursorX += phoneW + horizGap;
     }
-    groupsByPair.get(pairKey).push(e);
   }
 
-  const chosen = [];
-  for (const [, group] of groupsByPair.entries()) {
-    const srcSid = group[0].sourceScreenSiteId;
-    const activeSrcState = activeStateBySite.get(srcSid);
-    const fromActive = activeSrcState ? group.filter((e) => e.sourceStateId === activeSrcState) : [];
-    const pool = fromActive.length > 0 ? fromActive : group;
-    const verified = pool.filter((e) => e.verificationSource !== "static_ast_only");
-    const candidates = verified.length > 0 ? verified : pool;
-    const concise = candidates.find((e) => {
-      const raw = (e.humanLabel || "").trim();
-      return raw.length >= 3 && raw.length <= 28 && !/^\d+([.,]\d+)?\s*(g|kg|ml|tbsp|tsp)$/i.test(raw);
-    });
-    const primary = concise || candidates[0];
-
-    const distinctLabels = new Set(group.map((g) => formatCleanEdgeLabel(g.humanLabel)));
-    chosen.push({
-      primary,
-      group,
-      extraTriggerCount: Math.max(0, distinctLabels.size - 1),
-    });
+  // Place root-owned local modals (e.g. Add List) cleanly to the LEFT of Root in Row 0
+  const primaryRootId = primaryRootIds[0];
+  const rootNode = primaryRootId ? nodeMap.get(primaryRootId) : null;
+  const rootLocalModals = [];
+  const deeperLocalModals = [];
+  for (const [mid, owner] of localModalOwnerBySite.entries()) {
+    if (owner === primaryRootId && maxPrimaryDepth >= 1) {
+      rootLocalModals.push(mid);
+    } else {
+      deeperLocalModals.push({ mid, owner });
+    }
   }
-  return chosen;
+
+  if (rootNode && rootLocalModals.length > 0) {
+    let leftCursorX = rootNode.x - 168 - phoneW;
+    for (const mid of rootLocalModals) {
+      const site = siteById.get(mid);
+      const alert = isAlertScreen(site, scenarioEdges);
+      const mNode = makeNode({
+        site,
+        x: leftCursorX,
+        y: rootNode.y,
+        phoneW,
+        phoneH,
+        headerH,
+        states: statesBySite.get(mid),
+        canonicalStates: canonicalStatesBySite.get(mid),
+        role: "local_modal",
+        isAlert: alert,
+        tier: 0,
+      });
+      nodeMap.set(mid, mNode);
+
+      const pair = pairItems.find(
+        (it) => it.primary.sourceScreenSiteId === primaryRootId && it.primary.targetScreenSiteId === mid
+      );
+      if (pair) {
+        handledPairs.add(`${primaryRootId}->${mid}`);
+        const x1 = rootNode.bezelX;
+        const y1 = rootNode.bezelY + phoneH * 0.48;
+        const x2 = mNode.bezelX + phoneW + 10;
+        const y2 = mNode.bezelY + phoneH * 0.48;
+        routedEdges.push({
+          edge: pair.primary,
+          groupedEdges: pair.group,
+          cleanLabel: formatCleanEdgeLabel(pair.primary.humanLabel),
+          extraCount: pair.extraTriggerCount,
+          tier: "local_modal",
+          isReturn: false,
+          isUnverified: pair.primary.verificationSource === "static_ast_only",
+          x1,
+          y1,
+          x2,
+          y2,
+          pathD: buildRoundedOrthogonalPath([{ x: x1, y: y1 }, { x: x2, y: y2 }], 16),
+          labelX: (x1 + x2) * 0.5,
+          labelY: y1,
+          showPill: pair.primary.verificationSource !== "static_ast_only",
+        });
+      }
+      leftCursorX -= phoneW + 64;
+    }
+  }
+
+  // Place System States (Loading / Load Error) in a calm dashed bay to the RIGHT of Root in Row 0
+  if (rootNode && systemStateIds.length > 0) {
+    const sysGap = 56;
+    let sysX = rootNode.x + phoneW + 176;
+    const sysNodes = [];
+    for (const sid of systemStateIds) {
+      const site = siteById.get(sid);
+      const sNode = makeNode({
+        site,
+        x: sysX,
+        y: rootNode.y,
+        phoneW,
+        phoneH,
+        headerH,
+        states: statesBySite.get(sid),
+        canonicalStates: canonicalStatesBySite.get(sid),
+        role: "system_state",
+        isAlert: false,
+        tier: 0,
+      });
+      nodeMap.set(sid, sNode);
+      sysNodes.push(sNode);
+      sysX += phoneW + sysGap;
+    }
+
+    const sysZone = createZoneFrame("zone-system", "System States", "Loading & recovery", sysNodes, "system");
+    if (sysZone) zones.push(sysZone);
+
+    // One clean subtle dashed connector from Root to the first system state
+    const firstSys = sysNodes[0];
+    const sysEdge =
+      pairItems.find(
+        (it) => it.primary.sourceScreenSiteId === primaryRootId && ctx.systemStateSet.has(it.primary.targetScreenSiteId)
+      ) ||
+      pairItems.find(
+        (it) => ctx.systemStateSet.has(it.primary.sourceScreenSiteId) && it.primary.targetScreenSiteId === primaryRootId
+      );
+    if (sysEdge && firstSys) {
+      handledPairs.add(`${sysEdge.primary.sourceScreenSiteId}->${sysEdge.primary.targetScreenSiteId}`);
+      const x1 = rootNode.bezelX + phoneW;
+      const y1 = rootNode.bezelY + phoneH * 0.48;
+      const x2 = (sysZone ? sysZone.x : firstSys.bezelX) - 10;
+      const y2 = firstSys.bezelY + phoneH * 0.48;
+      routedEdges.push({
+        edge: sysEdge.primary,
+        groupedEdges: sysEdge.group,
+        cleanLabel: "System States",
+        extraCount: 0,
+        tier: "system",
+        isReturn: true,
+        isUnverified: false,
+        x1,
+        y1,
+        x2,
+        y2,
+        pathD: buildRoundedOrthogonalPath([{ x: x1, y: y1 }, { x: x2, y: y2 }], 14),
+        labelX: (x1 + x2) * 0.5,
+        labelY: y1,
+        showPill: false,
+      });
+    }
+  }
+
+  // Route primary navigation tree edges via crisp orthogonal Trunk Buses (parent -> children)
+  const primaryChildrenByParent = new Map();
+  for (const [childSid, parentSid] of ctx.primaryParentBySite.entries()) {
+    const pair = pairItems.find(
+      (it) => it.primary.sourceScreenSiteId === parentSid && it.primary.targetScreenSiteId === childSid
+    );
+    if (!pair) continue;
+    const dstNode = nodeMap.get(childSid);
+    if (!dstNode) continue;
+    if (!primaryChildrenByParent.has(parentSid)) primaryChildrenByParent.set(parentSid, []);
+    primaryChildrenByParent.get(parentSid).push({ ...pair, dstNode });
+    handledPairs.add(`${parentSid}->${childSid}`);
+  }
+  for (const [parentSid, children] of primaryChildrenByParent.entries()) {
+    const parentNode = nodeMap.get(parentSid);
+    if (!parentNode) continue;
+    routedEdges.push(...routeOrthogonalTrunkEdges(parentNode, children, "primary"));
+  }
+
+  // Row (maxPrimaryDepth + 1): Local Modals directly under their owners + Shared Sheets & Alerts zone
+  const modalRowY = row0Y + (maxPrimaryDepth + 1) * (nodeH + tierVertGap);
+  const placedLocalInModalRow = [];
+
+  // Group deeper local modals by owner so multiple modals under one parent fan cleanly
+  const localByOwner = new Map();
+  for (const { mid, owner } of deeperLocalModals) {
+    if (!localByOwner.has(owner)) localByOwner.set(owner, []);
+    localByOwner.get(owner).push(mid);
+  }
+  const sortedOwners = Array.from(localByOwner.keys()).sort(
+    (a, b) => (nodeMap.get(a)?.x ?? 0) - (nodeMap.get(b)?.x ?? 0)
+  );
+
+  let lastLocalRight = -Infinity;
+  for (const ownerSid of sortedOwners) {
+    const ownerNode = nodeMap.get(ownerSid);
+    if (!ownerNode) continue;
+    const mids = localByOwner.get(ownerSid);
+    const localGap = 56;
+    const groupW = mids.length * phoneW + (mids.length - 1) * localGap;
+    let mx = Math.max(lastLocalRight + 76, ownerNode.x + phoneW * 0.5 - groupW * 0.5);
+    const trunkItems = [];
+
+    for (const mid of mids) {
+      const site = siteById.get(mid);
+      const alert = isAlertScreen(site, scenarioEdges);
+      const mNode = makeNode({
+        site,
+        x: mx,
+        y: modalRowY,
+        phoneW,
+        phoneH,
+        headerH,
+        states: statesBySite.get(mid),
+        canonicalStates: canonicalStatesBySite.get(mid),
+        role: "local_modal",
+        isAlert: alert,
+        tier: maxPrimaryDepth + 1,
+      });
+      nodeMap.set(mid, mNode);
+      placedLocalInModalRow.push(mNode);
+      lastLocalRight = mx + phoneW;
+
+      const pair = pairItems.find(
+        (it) => it.primary.sourceScreenSiteId === ownerSid && it.primary.targetScreenSiteId === mid
+      );
+      if (pair) {
+        handledPairs.add(`${ownerSid}->${mid}`);
+        trunkItems.push({ ...pair, dstNode: mNode });
+      }
+      mx += phoneW + localGap;
+    }
+    if (trunkItems.length > 0) {
+      routedEdges.push(...routeOrthogonalTrunkEdges(ownerNode, trunkItems, "local_modal"));
+    }
+  }
+
+  // Place Shared Sheets & Alerts zone cleanly:
+  // Prefer fitting in the SAME modal row alongside local modals if there is clean contiguous room;
+  // otherwise center cleanly in the row below.
+  let bottomRowY = modalRowY;
+  if (sharedModalIds.length > 0) {
+    const sharedGap = 64;
+    const sharedW = sharedModalIds.length * phoneW + (sharedModalIds.length - 1) * sharedGap;
+    const zoneMargin = 140;
+
+    let sharedStartX = canvasCenterX - sharedW * 0.5;
+    let sharedY = modalRowY;
+
+    if (placedLocalInModalRow.length > 0) {
+      const minLocalX = Math.min(...placedLocalInModalRow.map((n) => n.x));
+      const maxLocalRight = Math.max(...placedLocalInModalRow.map((n) => n.x + n.width));
+      const primaryLeft = Math.min(...Array.from(nodeMap.values()).filter((n) => n.tier === maxPrimaryDepth).map((n) => n.x));
+      const primaryRight = Math.max(...Array.from(nodeMap.values()).filter((n) => n.tier === maxPrimaryDepth).map((n) => n.x + n.width));
+
+      if (minLocalX - primaryLeft >= sharedW + zoneMargin) {
+        // Fits cleanly on the left side of the modal row (e.g. Reminders: 3 shared modals on left, Confirm Clear under Completed!)
+        sharedStartX = primaryLeft + (minLocalX - zoneMargin - primaryLeft - sharedW) * 0.5;
+        sharedStartX = Math.max(primaryLeft, sharedStartX);
+        sharedY = modalRowY;
+      } else if (primaryRight - maxLocalRight >= sharedW + zoneMargin) {
+        sharedStartX = maxLocalRight + zoneMargin;
+        sharedY = modalRowY;
+      } else {
+        // Place centered on its own calm row beneath
+        sharedStartX = canvasCenterX - sharedW * 0.5;
+        sharedY = modalRowY + nodeH + tierVertGap + 24;
+        bottomRowY = sharedY;
+      }
+    }
+
+    const sharedNodes = [];
+    let sx = sharedStartX;
+    for (const sid of sharedModalIds) {
+      const site = siteById.get(sid);
+      const alert = isAlertScreen(site, scenarioEdges);
+      const sNode = makeNode({
+        site,
+        x: sx,
+        y: sharedY,
+        phoneW,
+        phoneH,
+        headerH,
+        states: statesBySite.get(sid),
+        canonicalStates: canonicalStatesBySite.get(sid),
+        role: "shared_modal",
+        isAlert: alert,
+        sharedCallerCount: callerCountByModal.get(sid) || 0,
+        tier: maxPrimaryDepth + 1,
+      });
+      nodeMap.set(sid, sNode);
+      sharedNodes.push(sNode);
+      sx += phoneW + sharedGap;
+    }
+
+    const sharedZone = createZoneFrame(
+      "zone-shared-modals",
+      "Shared Sheets & Alerts",
+      "Reachable from multiple screens",
+      sharedNodes,
+      "shared"
+    );
+    if (sharedZone) zones.push(sharedZone);
+  }
+
+  // Optional unmounted screens row at bottom
+  if (unmountedIds.length > 0) {
+    const unmountedY = bottomRowY + nodeH + tierVertGap;
+    let ux = startX;
+    for (const sid of unmountedIds) {
+      const site = siteById.get(sid);
+      nodeMap.set(
+        sid,
+        makeNode({
+          site,
+          x: ux,
+          y: unmountedY,
+          phoneW,
+          phoneH: 420,
+          headerH,
+          states: [],
+          canonicalStates: [],
+          role: "unmounted",
+          isAlert: false,
+          tier: maxPrimaryDepth + 2,
+        })
+      );
+      ux += phoneW + 76;
+    }
+    columnHeaders.push({ x: startX, y: unmountedY - 34, title: "Declared in Source · Unmounted" });
+  }
+
+  // Route ALL remaining real edges (shared modal fan-ins & cross-links) as smooth progressive-disclosure curves
+  appendSecondaryEdges(pairItems, handledPairs, nodeMap, routedEdges);
+
+  return finalizeLayoutResult(nodeMap, nodeMap, routedEdges, columnHeaders, null, zones);
 }
 
+// ---------------------------------------------------------------------------
+// 2. HORIZONTAL PRIMARY SPINE + HANGING MODALS (Deep Chain apps like SyncUps)
+// ---------------------------------------------------------------------------
+function computeHorizontalSpineLayout(ctx) {
+  const {
+    siteById,
+    statesBySite,
+    canonicalStatesBySite,
+    pairItems,
+    scenarioEdges,
+    primaryRootIds,
+    primaryNavIds,
+    depthByPrimary,
+    primaryParentBySite,
+    systemStateIds,
+    sharedModalIds,
+    localModalOwnerBySite,
+    callerCountByModal,
+    unmountedIds,
+    phoneW,
+    phoneH,
+    headerH,
+    nodeH,
+  } = ctx;
+
+  const nodeMap = new Map();
+  const zones = [];
+  const columnHeaders = [];
+  const routedEdges = [];
+  const handledPairs = new Set();
+
+  const modalGap = 52;
+  const clusterGap = 104;
+  const primaryGap = 216;
+  const rowGap = 188;
+  const startX = 96;
+  const row0Y = 112;
+  const row1Y = row0Y + nodeH + rowGap;
+
+  // Group local modals by primary owner
+  const localByOwner = new Map();
+  for (const [mid, owner] of localModalOwnerBySite.entries()) {
+    if (!localByOwner.has(owner)) localByOwner.set(owner, []);
+    localByOwner.get(owner).push(mid);
+  }
+
+  // Order primary screens along Row 0 in clean DFS reading order (leaves before deep branches so parent->leaf is short)
+  const childrenByPrimary = new Map();
+  for (const [child, parent] of primaryParentBySite.entries()) {
+    if (!childrenByPrimary.has(parent)) childrenByPrimary.set(parent, []);
+    childrenByPrimary.get(parent).push(child);
+  }
+  const subtreeWeight = (sid) => {
+    const kids = childrenByPrimary.get(sid) || [];
+    const mods = (localByOwner.get(sid) || []).length;
+    return 1 + mods + kids.reduce((acc, k) => acc + subtreeWeight(k), 0);
+  };
+  for (const kids of childrenByPrimary.values()) {
+    kids.sort((a, b) => subtreeWeight(a) - subtreeWeight(b));
+  }
+
+  const orderedPrimary = [];
+  const visitedPrimary = new Set();
+  const dfsVisit = (sid) => {
+    if (visitedPrimary.has(sid)) return;
+    visitedPrimary.add(sid);
+    orderedPrimary.push(sid);
+    for (const k of childrenByPrimary.get(sid) || []) {
+      dfsVisit(k);
+    }
+  };
+  for (const rid of primaryRootIds) dfsVisit(rid);
+  for (const sid of primaryNavIds) dfsVisit(sid);
+
+  const primaryRootId = primaryRootIds[0];
+
+  // Lay out each primary screen's Row 1 hanging cluster and align the primary screen cleanly above it
+  let row1CursorX = startX;
+  let lastRow0Right = startX - primaryGap;
+  const sysNodes = [];
+
+  for (let i = 0; i < orderedPrimary.length; i++) {
+    const sid = orderedPrimary[i];
+    const site = siteById.get(sid);
+    const localModals = localByOwner.get(sid) || [];
+    const hasSysStates = sid === primaryRootId && systemStateIds.length > 0;
+
+    // Sort local modals: Sheets first, then Alerts
+    const sortedModals = [...localModals].sort((a, b) => {
+      const aAlert = isAlertScreen(siteById.get(a), scenarioEdges) ? 1 : 0;
+      const bAlert = isAlertScreen(siteById.get(b), scenarioEdges) ? 1 : 0;
+      return aAlert - bAlert;
+    });
+
+    const bottomItems = [];
+    if (hasSysStates) {
+      for (const sysId of systemStateIds) {
+        bottomItems.push({ sid: sysId, kind: "system" });
+      }
+    }
+    for (const mid of sortedModals) {
+      bottomItems.push({ sid: mid, kind: "modal" });
+    }
+
+    let primaryX;
+    if (bottomItems.length === 0) {
+      // Leaf primary screen with no modals beneath (e.g. Transcript): tuck cleanly right next to previous Row 0 node
+      primaryX = lastRow0Right + primaryGap;
+    } else {
+      // Place bottom items in Row 1 starting at row1CursorX (leaving room if Row 0 already advanced past it)
+      const sysExtraGap = hasSysStates && sortedModals.length > 0 ? 52 : 0;
+      const blockW =
+        bottomItems.length * phoneW + (bottomItems.length - 1) * modalGap + sysExtraGap;
+      const blockStart = Math.max(row1CursorX, lastRow0Right + primaryGap - blockW * 0.5 + phoneW * 0.5);
+
+      let bx = blockStart;
+      let modalMinX = Infinity;
+      let modalMaxX = -Infinity;
+      for (let b = 0; b < bottomItems.length; b++) {
+        const item = bottomItems[b];
+        if (b > 0 && bottomItems[b - 1].kind === "system" && item.kind === "modal") {
+          bx += sysExtraGap;
+        }
+        const bSite = siteById.get(item.sid);
+        const alert = item.kind === "modal" && isAlertScreen(bSite, scenarioEdges);
+        const bNode = makeNode({
+          site: bSite,
+          x: bx,
+          y: row1Y,
+          phoneW,
+          phoneH,
+          headerH,
+          states: statesBySite.get(item.sid),
+          canonicalStates: canonicalStatesBySite.get(item.sid),
+          role: item.kind === "system" ? "system_state" : "local_modal",
+          isAlert: alert,
+          tier: 1,
+        });
+        nodeMap.set(item.sid, bNode);
+        if (item.kind === "system") {
+          sysNodes.push(bNode);
+        } else {
+          modalMinX = Math.min(modalMinX, bx);
+          modalMaxX = Math.max(modalMaxX, bx + phoneW);
+        }
+        bx += phoneW + modalGap;
+      }
+      row1CursorX = bx - modalGap + clusterGap;
+
+      // Center primary screen over its modal cluster (or whole block if system states are included)
+      const anchorCenter =
+        Number.isFinite(modalMinX) && !hasSysStates
+          ? (modalMinX + modalMaxX) * 0.5
+          : blockStart + blockW * 0.5;
+      primaryX = Math.max(lastRow0Right + primaryGap, anchorCenter - phoneW * 0.5);
+    }
+
+    const pNode = makeNode({
+      site,
+      x: primaryX,
+      y: row0Y,
+      phoneW,
+      phoneH,
+      headerH,
+      states: statesBySite.get(sid),
+      canonicalStates: canonicalStatesBySite.get(sid),
+      role: depthByPrimary.get(sid) === 0 ? "root" : "primary",
+      isAlert: false,
+      column: i,
+      tier: 0,
+    });
+    nodeMap.set(sid, pNode);
+    lastRow0Right = primaryX + phoneW;
+
+    // Route vertical trunk bus from this primary node straight down to its local modals
+    if (sortedModals.length > 0) {
+      const trunkItems = [];
+      for (const mid of sortedModals) {
+        const pair = pairItems.find(
+          (it) => it.primary.sourceScreenSiteId === sid && it.primary.targetScreenSiteId === mid
+        );
+        if (pair && nodeMap.has(mid)) {
+          handledPairs.add(`${sid}->${mid}`);
+          trunkItems.push({ ...pair, dstNode: nodeMap.get(mid) });
+        }
+      }
+      if (trunkItems.length > 0) {
+        routedEdges.push(...routeOrthogonalTrunkEdges(pNode, trunkItems, "local_modal"));
+      }
+    }
+
+    // Connect Root to System States zone with one clean subtle dashed drop
+    if (hasSysStates && sysNodes.length > 0) {
+      const sysZone = createZoneFrame("zone-system", "System States", "Loading & recovery", sysNodes, "system");
+      if (sysZone) zones.push(sysZone);
+
+      const sysEdge =
+        pairItems.find(
+          (it) => it.primary.sourceScreenSiteId === sid && ctx.systemStateSet.has(it.primary.targetScreenSiteId)
+        ) ||
+        pairItems.find(
+          (it) => ctx.systemStateSet.has(it.primary.sourceScreenSiteId) && it.primary.targetScreenSiteId === sid
+        );
+      if (sysEdge) {
+        handledPairs.add(`${sysEdge.primary.sourceScreenSiteId}->${sysEdge.primary.targetScreenSiteId}`);
+        const x1 = pNode.bezelX + phoneW * 0.25;
+        const y1 = pNode.bezelY + phoneH;
+        const targetX = sysZone ? sysZone.x + sysZone.width * 0.5 : sysNodes[0].bezelX + phoneW * 0.5;
+        const targetY = (sysZone ? sysZone.y : sysNodes[0].y) - 10;
+        const busY = y1 + (targetY - y1) * 0.45;
+        routedEdges.push({
+          edge: sysEdge.primary,
+          groupedEdges: sysEdge.group,
+          cleanLabel: "System States",
+          extraCount: 0,
+          tier: "system",
+          isReturn: true,
+          isUnverified: false,
+          x1,
+          y1,
+          x2: targetX,
+          y2: targetY,
+          pathD: buildRoundedOrthogonalPath(
+            [
+              { x: x1, y: y1 },
+              { x: x1, y: busY },
+              { x: targetX, y: busY },
+              { x: targetX, y: targetY },
+            ],
+            16
+          ),
+          labelX: (x1 + targetX) * 0.5,
+          labelY: busY,
+          showPill: false,
+        });
+      }
+    }
+  }
+
+  // Route Row 0 Primary Navigation Edges (adjacent straight arrows, or clean overhead arch if skipping a leaf)
+  let archIdx = 0;
+  for (const [childSid, parentSid] of primaryParentBySite.entries()) {
+    const srcNode = nodeMap.get(parentSid);
+    const dstNode = nodeMap.get(childSid);
+    if (!srcNode || !dstNode) continue;
+    const pair = pairItems.find(
+      (it) => it.primary.sourceScreenSiteId === parentSid && it.primary.targetScreenSiteId === childSid
+    );
+    if (!pair) continue;
+    handledPairs.add(`${parentSid}->${childSid}`);
+
+    const minX = Math.min(srcNode.x, dstNode.x);
+    const maxX = Math.max(srcNode.x, dstNode.x);
+    const obstacleBetween = orderedPrimary.some((otherSid) => {
+      if (otherSid === parentSid || otherSid === childSid) return false;
+      const o = nodeMap.get(otherSid);
+      return o && o.x > minX + 10 && o.x < maxX - 10;
+    });
+
+    if (!obstacleBetween) {
+      const goingRight = dstNode.x >= srcNode.x;
+      const x1 = goingRight ? srcNode.bezelX + phoneW : srcNode.bezelX;
+      const y1 = srcNode.bezelY + phoneH * 0.44;
+      const x2 = goingRight ? dstNode.bezelX - 10 : dstNode.bezelX + phoneW + 10;
+      const y2 = dstNode.bezelY + phoneH * 0.44;
+      routedEdges.push({
+        edge: pair.primary,
+        groupedEdges: pair.group,
+        cleanLabel: formatCleanEdgeLabel(pair.primary.humanLabel),
+        extraCount: pair.extraTriggerCount,
+        tier: "primary",
+        isReturn: false,
+        isUnverified: pair.primary.verificationSource === "static_ast_only",
+        x1,
+        y1,
+        x2,
+        y2,
+        pathD: buildRoundedOrthogonalPath([{ x: x1, y: y1 }, { x: x2, y: y2 }], 16),
+        labelX: (x1 + x2) * 0.5,
+        labelY: y1,
+        showPill: pair.primary.verificationSource !== "static_ast_only",
+      });
+    } else {
+      const x1 = srcNode.bezelX + phoneW * 0.5;
+      const y1 = srcNode.y - 6;
+      const x2 = dstNode.bezelX + phoneW * 0.5;
+      const y2 = dstNode.y - 10;
+      const archY = row0Y - 64 - archIdx * 42;
+      archIdx++;
+      routedEdges.push({
+        edge: pair.primary,
+        groupedEdges: pair.group,
+        cleanLabel: formatCleanEdgeLabel(pair.primary.humanLabel),
+        extraCount: pair.extraTriggerCount,
+        tier: "primary",
+        isReturn: false,
+        isUnverified: pair.primary.verificationSource === "static_ast_only",
+        x1,
+        y1,
+        x2,
+        y2,
+        pathD: buildRoundedOrthogonalPath(
+          [
+            { x: x1, y: y1 },
+            { x: x1, y: archY },
+            { x: x2, y: archY },
+            { x: x2, y: y2 },
+          ],
+          18
+        ),
+        labelX: (x1 + x2) * 0.5,
+        labelY: archY,
+        showPill: pair.primary.verificationSource !== "static_ast_only",
+      });
+    }
+  }
+
+  // Optional Shared Modals zone in Row 2 if any exist
+  let bottomY = row1Y;
+  if (sharedModalIds.length > 0) {
+    const sharedY = row1Y + nodeH + rowGap;
+    bottomY = sharedY;
+    const sharedGap = 64;
+    const sharedW = sharedModalIds.length * phoneW + (sharedModalIds.length - 1) * sharedGap;
+    const totalW = Math.max(lastRow0Right, row1CursorX - clusterGap) - startX;
+    let sx = startX + Math.max(0, (totalW - sharedW) * 0.5);
+    const sharedNodes = [];
+    for (const sid of sharedModalIds) {
+      const site = siteById.get(sid);
+      const alert = isAlertScreen(site, scenarioEdges);
+      const sNode = makeNode({
+        site,
+        x: sx,
+        y: sharedY,
+        phoneW,
+        phoneH,
+        headerH,
+        states: statesBySite.get(sid),
+        canonicalStates: canonicalStatesBySite.get(sid),
+        role: "shared_modal",
+        isAlert: alert,
+        sharedCallerCount: callerCountByModal.get(sid) || 0,
+        tier: 2,
+      });
+      nodeMap.set(sid, sNode);
+      sharedNodes.push(sNode);
+      sx += phoneW + sharedGap;
+    }
+    const sharedZone = createZoneFrame(
+      "zone-shared-modals",
+      "Shared Sheets & Alerts",
+      "Reachable from multiple screens",
+      sharedNodes,
+      "shared"
+    );
+    if (sharedZone) zones.push(sharedZone);
+  }
+
+  if (unmountedIds.length > 0) {
+    const unmountedY = bottomY + nodeH + rowGap;
+    let ux = startX;
+    for (const sid of unmountedIds) {
+      const site = siteById.get(sid);
+      nodeMap.set(
+        sid,
+        makeNode({
+          site,
+          x: ux,
+          y: unmountedY,
+          phoneW,
+          phoneH: 420,
+          headerH,
+          states: [],
+          canonicalStates: [],
+          role: "unmounted",
+          isAlert: false,
+          tier: 3,
+        })
+      );
+      ux += phoneW + 76;
+    }
+    columnHeaders.push({ x: startX, y: unmountedY - 34, title: "Declared in Source · Unmounted" });
+  }
+
+  // Route ALL remaining secondary edges (e.g. List -> Edit Sync Up, Load Error -> New Sync Up)
+  appendSecondaryEdges(pairItems, handledPairs, nodeMap, routedEdges);
+
+  return finalizeLayoutResult(nodeMap, nodeMap, routedEdges, columnHeaders, null, zones);
+}
+
+// ---------------------------------------------------------------------------
+// 3. TABVIEW HIERARCHY TREE (Multi-Tab apps)
+// ---------------------------------------------------------------------------
 function computeTabHierarchyTree({
   graph,
   includedSiteIds,
@@ -367,61 +1488,62 @@ function computeTabHierarchyTree({
   siteById,
   statesBySite,
   canonicalStatesBySite,
+  pairItems,
   scenarioEdges,
-  activeStateBySite,
   phoneW,
   phoneH,
   headerH,
   nodeH,
 }) {
-  const nodeLayoutBySite = new Map();
+  const nodeMap = new Map();
   const columnHeaders = [];
+  const zones = [];
+  const routedEdges = [];
+  const handledPairs = new Set();
 
-  const horizGap = 108;
-  const tierVertGap = 212;
+  const horizGap = 96;
+  const tierVertGap = 192;
   const startX = 96;
-  const row0Y = 152;
+  const row0Y = 212;
 
   let cursorX = startX;
-  for (const sid of rootTabSites) {
-    nodeLayoutBySite.set(sid, {
-      nodeKey: sid,
-      screenSiteId: sid,
-      site: siteById.get(sid),
-      column: 0,
-      tier: 0,
-      x: cursorX,
-      y: row0Y,
-      width: phoneW,
-      height: nodeH,
-      bezelX: cursorX,
-      bezelY: row0Y + headerH,
-      phoneW,
-      phoneH,
-      states: statesBySite.get(sid) || [],
-      canonicalStates: canonicalStatesBySite.get(sid) || [],
-      isStateNode: false,
-    });
+  for (let i = 0; i < rootTabSites.length; i++) {
+    const sid = rootTabSites[i];
+    const site = siteById.get(sid);
+    nodeMap.set(
+      sid,
+      makeNode({
+        site,
+        x: cursorX,
+        y: row0Y,
+        phoneW,
+        phoneH,
+        headerH,
+        states: statesBySite.get(sid),
+        canonicalStates: canonicalStatesBySite.get(sid),
+        role: "root",
+        isAlert: false,
+        column: i,
+        tier: 0,
+      })
+    );
     cursorX += phoneW + horizGap;
   }
 
-  // Root TabView architectural spine connecting all Tier 0 tabs cleanly from a single root
-  const firstTab = nodeLayoutBySite.get(rootTabSites[0]);
-  const lastTab = nodeLayoutBySite.get(rootTabSites[rootTabSites.length - 1]);
+  const firstTab = nodeMap.get(rootTabSites[0]);
+  const lastTab = nodeMap.get(rootTabSites[rootTabSites.length - 1]);
   const rootSpineCenterX = (firstTab.x + lastTab.x + phoneW) * 0.5;
   const tabSpine = {
     rootLabel: `${graph.appDisplayName || "App"} · TabView`,
     rootX: rootSpineCenterX,
-    rootY: 48,
-    busY: 96,
+    rootY: 108,
+    busY: 156,
     dropBottomY: row0Y - 12,
-    tabCentersX: rootTabSites.map((sid) => nodeLayoutBySite.get(sid).x + phoneW * 0.5),
+    tabCentersX: rootTabSites.map((sid) => nodeMap.get(sid).x + phoneW * 0.5),
   };
 
-  const pairItems = deduplicateScreenPairs(scenarioEdges, activeStateBySite);
-
-  // BFS structural tier assignment from Root Tabs (Tier 0 -> Tier 1 -> Tier 2...)
   const tierBySite = new Map(rootTabSites.map((sid) => [sid, 0]));
+  const parentBySite = new Map();
   const bfs = [...rootTabSites];
   while (bfs.length > 0) {
     const cur = bfs.shift();
@@ -432,6 +1554,7 @@ function computeTabHierarchyTree({
       if (siteById.get(dst)?.presentationKind === "static_unreached") continue;
       if (!tierBySite.has(dst)) {
         tierBySite.set(dst, curTier + 1);
+        parentBySite.set(dst, cur);
         bfs.push(dst);
       }
     }
@@ -441,11 +1564,8 @@ function computeTabHierarchyTree({
     const s = siteById.get(sid);
     return s && s.presentationKind !== "root_tab" && s.presentationKind !== "static_unreached";
   });
-
   for (const sid of nonRootMounted) {
-    if (!tierBySite.has(sid)) {
-      tierBySite.set(sid, 1);
-    }
+    if (!tierBySite.has(sid)) tierBySite.set(sid, 1);
   }
 
   const maxMountedTier = Math.max(0, ...Array.from(tierBySite.values()));
@@ -454,7 +1574,6 @@ function computeTabHierarchyTree({
     sitesByTier[tierBySite.get(sid) || 1].push(sid);
   }
 
-  // Place each child tier aligned beneath the barycenter of its callers in higher tiers
   for (let t = 1; t <= maxMountedTier; t++) {
     const tierSites = sitesByTier[t];
     if (tierSites.length === 0) continue;
@@ -463,8 +1582,8 @@ function computeTabHierarchyTree({
     const specs = tierSites.map((sid, idx) => {
       const callerCenters = [];
       for (const item of pairItems) {
-        if (item.primary.targetScreenSiteId === sid && nodeLayoutBySite.has(item.primary.sourceScreenSiteId)) {
-          const callerNode = nodeLayoutBySite.get(item.primary.sourceScreenSiteId);
+        if (item.primary.targetScreenSiteId === sid && nodeMap.has(item.primary.sourceScreenSiteId)) {
+          const callerNode = nodeMap.get(item.primary.sourceScreenSiteId);
           if (callerNode.tier < t) {
             callerCenters.push(callerNode.x + callerNode.width * 0.5);
           }
@@ -473,43 +1592,63 @@ function computeTabHierarchyTree({
       const idealCenterX =
         callerCenters.length > 0
           ? callerCenters.reduce((a, b) => a + b, 0) / callerCenters.length
-          : startX + idx * (phoneW + 148) + phoneW * 0.5;
+          : startX + idx * (phoneW + 120) + phoneW * 0.5;
       return { sid, idealCenterX };
     });
 
     specs.sort((a, b) => a.idealCenterX - b.idealCenterX);
-
-    const minChildGap = 140;
     const placedXs = [];
     for (let i = 0; i < specs.length; i++) {
       const desiredX = specs[i].idealCenterX - phoneW * 0.5;
-      const minX = i === 0 ? startX : placedXs[i - 1] + phoneW + minChildGap;
+      const minX = i === 0 ? startX : placedXs[i - 1] + phoneW + 108;
       placedXs.push(Math.max(minX, desiredX));
     }
 
     specs.forEach((spec, i) => {
-      nodeLayoutBySite.set(spec.sid, {
-        nodeKey: spec.sid,
-        screenSiteId: spec.sid,
-        site: siteById.get(spec.sid),
-        column: t,
-        tier: t,
-        x: placedXs[i],
-        y: rowY,
-        width: phoneW,
-        height: nodeH,
-        bezelX: placedXs[i],
-        bezelY: rowY + headerH,
-        phoneW,
-        phoneH,
-        states: statesBySite.get(spec.sid) || [],
-        canonicalStates: canonicalStatesBySite.get(spec.sid) || [],
-        isStateNode: false,
-      });
+      const site = siteById.get(spec.sid);
+      const alert = isAlertScreen(site, scenarioEdges);
+      const callers = new Set(
+        pairItems.filter((it) => it.primary.targetScreenSiteId === spec.sid).map((it) => it.primary.sourceScreenSiteId)
+      );
+      nodeMap.set(
+        spec.sid,
+        makeNode({
+          site,
+          x: placedXs[i],
+          y: rowY,
+          phoneW,
+          phoneH,
+          headerH,
+          states: statesBySite.get(spec.sid),
+          canonicalStates: canonicalStatesBySite.get(spec.sid),
+          role: callers.size >= 3 ? "shared_modal" : site?.presentationKind === "modal_sheet" ? "local_modal" : "primary",
+          isAlert: alert,
+          sharedCallerCount: callers.size >= 3 ? callers.size : 0,
+          column: i,
+          tier: t,
+        })
+      );
     });
   }
 
-  // Optional bottom row for unmounted static source screens when toggled on
+  // Primary downward tree edges grouped by parent
+  const childrenByParent = new Map();
+  for (const [childSid, parentSid] of parentBySite.entries()) {
+    const pair = pairItems.find(
+      (it) => it.primary.sourceScreenSiteId === parentSid && it.primary.targetScreenSiteId === childSid
+    );
+    if (!pair || !nodeMap.has(childSid)) continue;
+    handledPairs.add(`${parentSid}->${childSid}`);
+    if (!childrenByParent.has(parentSid)) childrenByParent.set(parentSid, []);
+    childrenByParent.get(parentSid).push({ ...pair, dstNode: nodeMap.get(childSid) });
+  }
+  for (const [parentSid, children] of childrenByParent.entries()) {
+    const pNode = nodeMap.get(parentSid);
+    if (!pNode) continue;
+    routedEdges.push(...routeOrthogonalTrunkEdges(pNode, children, "primary"));
+  }
+
+  // Optional unmounted row
   const unmountedSites = includedSiteIds.filter(
     (sid) => siteById.get(sid)?.presentationKind === "static_unreached"
   );
@@ -517,597 +1656,41 @@ function computeTabHierarchyTree({
     const unmountedY = row0Y + (maxMountedTier + 1) * (nodeH + tierVertGap);
     let ux = startX;
     for (const sid of unmountedSites) {
-      nodeLayoutBySite.set(sid, {
-        nodeKey: sid,
-        screenSiteId: sid,
-        site: siteById.get(sid),
-        column: maxMountedTier + 1,
-        tier: maxMountedTier + 1,
-        x: ux,
-        y: unmountedY,
-        width: phoneW,
-        height: headerH + 420,
-        bezelX: ux,
-        bezelY: unmountedY + headerH,
-        phoneW,
-        phoneH: 420,
-        states: [],
-        canonicalStates: [],
-        isStateNode: false,
-      });
-      ux += phoneW + 84;
+      nodeMap.set(
+        sid,
+        makeNode({
+          site: siteById.get(sid),
+          x: ux,
+          y: unmountedY,
+          phoneW,
+          phoneH: 420,
+          headerH,
+          states: [],
+          canonicalStates: [],
+          role: "unmounted",
+          isAlert: false,
+          tier: maxMountedTier + 1,
+        })
+      );
+      ux += phoneW + 76;
     }
-    columnHeaders.push({ x: startX, y: unmountedY - 30, title: "Declared in Source · Unmounted" });
+    columnHeaders.push({ x: startX, y: unmountedY - 34, title: "Declared in Source · Unmounted" });
   }
 
-  // Filter structural tree edges for "All flows":
-  //   - Tier 0 -> Tier 0 cross-tab shortcuts are omitted (Root TabView spine already joins Tier 0 tabs)
-  //   - Upward return edges are omitted (keep DAG strictly downward/forward)
-  const downwardItems = [];
-  const sameTierItems = [];
+  // Remaining non-tab-switch edges as secondary hover-illuminated curves
+  const nonTabItems = pairItems.filter((it) => {
+    const s = nodeMap.get(it.primary.sourceScreenSiteId);
+    const d = nodeMap.get(it.primary.targetScreenSiteId);
+    return !(s && d && s.tier === 0 && d.tier === 0);
+  });
+  appendSecondaryEdges(nonTabItems, handledPairs, nodeMap, routedEdges);
 
-  for (const item of pairItems) {
-    const srcNode = nodeLayoutBySite.get(item.primary.sourceScreenSiteId);
-    const dstNode = nodeLayoutBySite.get(item.primary.targetScreenSiteId);
-    if (!srcNode || !dstNode) continue;
-    if (srcNode.tier === 0 && dstNode.tier === 0) continue;
-    if (dstNode.tier > srcNode.tier) {
-      downwardItems.push({ ...item, srcNode, dstNode });
-    } else if (dstNode.tier === srcNode.tier && srcNode.tier >= 1) {
-      sameTierItems.push({ ...item, srcNode, dstNode });
-    }
-  }
-
-  // Sort outgoing ports per source & incoming ports per target by opposite node's X so ports never cross
-  const outDownBySrc = new Map();
-  const inDownByDst = new Map();
-  for (const dItem of downwardItems) {
-    const sId = dItem.srcNode.screenSiteId;
-    const tId = dItem.dstNode.screenSiteId;
-    if (!outDownBySrc.has(sId)) outDownBySrc.set(sId, []);
-    if (!inDownByDst.has(tId)) inDownByDst.set(tId, []);
-    outDownBySrc.get(sId).push(dItem);
-    inDownByDst.get(tId).push(dItem);
-  }
-  for (const list of outDownBySrc.values()) {
-    list.sort((a, b) => a.dstNode.x - b.dstNode.x);
-  }
-  for (const list of inDownByDst.values()) {
-    list.sort((a, b) => a.srcNode.x - b.srcNode.x);
-  }
-
-  const routedEdges = [];
-
-  // Group downward edges by source tier so each inter-tier gutter assigns non-overlapping horizontal tracks
-  const downByGutter = new Map();
-  for (const dItem of downwardItems) {
-    const gKey = dItem.srcNode.tier;
-    if (!downByGutter.has(gKey)) downByGutter.set(gKey, []);
-    downByGutter.get(gKey).push(dItem);
-  }
-
-  for (const [gutterTier, items] of downByGutter.entries()) {
-    const coords = items.map((dItem) => {
-      const outList = outDownBySrc.get(dItem.srcNode.screenSiteId);
-      const outIdx = outList.indexOf(dItem);
-      const outOffset = (outIdx - (outList.length - 1) * 0.5) * 32;
-
-      const inList = inDownByDst.get(dItem.dstNode.screenSiteId);
-      const inIdx = inList.indexOf(dItem);
-      const inOffset = (inIdx - (inList.length - 1) * 0.5) * 44;
-
-      const x1 = dItem.srcNode.bezelX + phoneW * 0.5 + outOffset;
-      const y1 = dItem.srcNode.bezelY + dItem.srcNode.phoneH;
-      const x2 = dItem.dstNode.bezelX + phoneW * 0.5 + inOffset;
-      const y2 = dItem.dstNode.y - 8;
-      return { x1, y1, x2, y2 };
-    });
-
-    const { tracks, totalTracks } = assignNonOverlappingTracks(
-      coords.map((c) => ({ min: c.x1, max: c.x2 })),
-      12
-    );
-
-    const gutterTop = row0Y + gutterTier * (nodeH + tierVertGap) + nodeH;
-    const gutterBottom = gutterTop + tierVertGap - 8;
-    const gutterMid = (gutterTop + gutterBottom) * 0.5;
-
-    items.forEach((dItem, idx) => {
-      const { x1, y1, x2, y2 } = coords[idx];
-      const trackOffset = (tracks[idx] - (totalTracks - 1) * 0.5) * 30;
-      const trackY = Math.max(gutterTop + 36, Math.min(gutterBottom - 36, gutterMid + trackOffset));
-
-      // If skipping an intermediate tier, route around any intermediate phone blocking x2
-      let waypoints;
-      if (dItem.dstNode.tier > dItem.srcNode.tier + 1) {
-        const midObstacles = Array.from(nodeLayoutBySite.values()).filter(
-          (n) => n.tier > dItem.srcNode.tier && n.tier < dItem.dstNode.tier
-        );
-        const blocked = midObstacles.find((n) => x2 >= n.x - 28 && x2 <= n.x + n.width + 28);
-        if (blocked) {
-          const bypassX =
-            Math.abs(x2 - (blocked.x - 56)) < Math.abs(x2 - (blocked.x + blocked.width + 56))
-              ? blocked.x - 56
-              : blocked.x + blocked.width + 56;
-          const preTargetY = y2 - 48;
-          waypoints = [
-            { x: x1, y: y1 },
-            { x: x1, y: trackY },
-            { x: bypassX, y: trackY },
-            { x: bypassX, y: preTargetY },
-            { x: x2, y: preTargetY },
-            { x: x2, y: y2 },
-          ];
-        }
-      }
-
-      if (!waypoints) {
-        waypoints =
-          Math.abs(x1 - x2) < 2
-            ? [
-                { x: x1, y: y1 },
-                { x: x2, y: y2 },
-              ]
-            : [
-                { x: x1, y: y1 },
-                { x: x1, y: trackY },
-                { x: x2, y: trackY },
-                { x: x2, y: y2 },
-              ];
-      }
-
-      const labelX = Math.abs(x1 - x2) < 36 ? (x1 + x2) * 0.5 : (x1 + x2) * 0.5;
-      const labelY = Math.abs(x1 - x2) < 36 ? (y1 + y2) * 0.5 : trackY;
-
-      routedEdges.push({
-        edge: dItem.primary,
-        groupedEdges: dItem.group,
-        cleanLabel: formatCleanEdgeLabel(dItem.primary.humanLabel),
-        extraCount: dItem.extraTriggerCount,
-        isReturn: false,
-        isUnverified: dItem.primary.verificationSource === "static_ast_only",
-        x1,
-        y1,
-        x2,
-        y2,
-        pathD: buildRoundedOrthogonalPath(waypoints, 16),
-        labelX,
-        labelY,
-        showPill: dItem.primary.verificationSource !== "static_ast_only",
-      });
-    });
-  }
-
-  // Route same-tier forward edges (e.g. Recipe Sheet -> Thing Sheet) without crossing intermediate phones
-  let underTierOffset = 0;
-  for (const sItem of sameTierItems) {
-    const { srcNode, dstNode } = sItem;
-    const minX = Math.min(srcNode.x + srcNode.width, dstNode.x + dstNode.width);
-    const maxX = Math.max(srcNode.x, dstNode.x);
-    const obstacleBetween = Array.from(nodeLayoutBySite.values()).some(
-      (n) =>
-        n.tier === srcNode.tier &&
-        n.screenSiteId !== srcNode.screenSiteId &&
-        n.screenSiteId !== dstNode.screenSiteId &&
-        n.x + n.width > Math.min(srcNode.x, dstNode.x) + phoneW * 0.5 &&
-        n.x < Math.max(srcNode.x, dstNode.x)
-    );
-
-    let x1, y1, x2, y2, waypoints, labelX, labelY;
-    if (!obstacleBetween) {
-      const goingRight = dstNode.x >= srcNode.x;
-      x1 = goingRight ? srcNode.bezelX + phoneW : srcNode.bezelX;
-      y1 = srcNode.bezelY + phoneH * 0.48;
-      x2 = goingRight ? dstNode.bezelX : dstNode.bezelX + phoneW;
-      y2 = dstNode.bezelY + phoneH * 0.48;
-      waypoints = [
-        { x: x1, y: y1 },
-        { x: x2, y: y2 },
-      ];
-      labelX = (x1 + x2) * 0.5;
-      labelY = y1;
-    } else {
-      x1 = srcNode.bezelX + phoneW * 0.5;
-      y1 = srcNode.bezelY + phoneH;
-      x2 = dstNode.bezelX + phoneW * 0.5;
-      y2 = dstNode.bezelY + phoneH;
-      const underY = srcNode.bezelY + phoneH + 56 + underTierOffset * 32;
-      underTierOffset++;
-      waypoints = [
-        { x: x1, y: y1 },
-        { x: x1, y: underY },
-        { x: x2, y: underY },
-        { x: x2, y: y2 },
-      ];
-      labelX = (x1 + x2) * 0.5;
-      labelY = underY;
-    }
-
-    routedEdges.push({
-      edge: sItem.primary,
-      groupedEdges: sItem.group,
-      cleanLabel: formatCleanEdgeLabel(sItem.primary.humanLabel),
-      extraCount: sItem.extraTriggerCount,
-      isReturn: false,
-      isUnverified: sItem.primary.verificationSource === "static_ast_only",
-      x1,
-      y1,
-      x2,
-      y2,
-      pathD: buildRoundedOrthogonalPath(waypoints, 16),
-      labelX,
-      labelY,
-      showPill: sItem.primary.verificationSource !== "static_ast_only",
-    });
-  }
-
-  return finalizeLayoutResult(nodeLayoutBySite, nodeLayoutBySite, routedEdges, columnHeaders, tabSpine);
+  return finalizeLayoutResult(nodeMap, nodeMap, routedEdges, columnHeaders, tabSpine, zones);
 }
 
-function computeLayeredScreenFlowTree({
-  activeFlow,
-  includedSiteIds,
-  rootTabSites,
-  regionRankBySite,
-  siteById,
-  statesBySite,
-  canonicalStatesBySite,
-  scenarioEdges,
-  activeStateBySite,
-  phoneW,
-  phoneH,
-  headerH,
-  nodeH,
-}) {
-  const pairItems = deduplicateScreenPairs(scenarioEdges, activeStateBySite);
-
-  const mountedIds = includedSiteIds.filter(
-    (sid) => siteById.get(sid)?.presentationKind !== "static_unreached"
-  );
-  const unmountedIds = includedSiteIds.filter(
-    (sid) => siteById.get(sid)?.presentationKind === "static_unreached"
-  );
-
-  // Determine entry screen(s)
-  const entryIds = [];
-  if (activeFlow && activeFlow.entryScreenSiteId && mountedIds.includes(activeFlow.entryScreenSiteId)) {
-    entryIds.push(activeFlow.entryScreenSiteId);
-  } else {
-    const incomingCount = new Map(mountedIds.map((id) => [id, 0]));
-    for (const item of pairItems) {
-      if (incomingCount.has(item.primary.targetScreenSiteId)) {
-        incomingCount.set(
-          item.primary.targetScreenSiteId,
-          (incomingCount.get(item.primary.targetScreenSiteId) || 0) + 1
-        );
-      }
-    }
-    for (const sid of mountedIds) {
-      const kind = siteById.get(sid)?.presentationKind;
-      if ((kind === "root_screen" || kind === "root_tab") && (incomingCount.get(sid) || 0) === 0) {
-        entryIds.push(sid);
-      }
-    }
-    if (entryIds.length === 0) {
-      for (const sid of mountedIds) {
-        const kind = siteById.get(sid)?.presentationKind;
-        if (kind === "root_screen" || kind === "root_tab") {
-          entryIds.push(sid);
-          break;
-        }
-      }
-    }
-    if (entryIds.length === 0 && mountedIds.length > 0) {
-      entryIds.push(mountedIds[0]);
-    }
-  }
-
-  entryIds.sort((a, b) => (regionRankBySite.get(a) ?? 999) - (regionRankBySite.get(b) ?? 999));
-
-  // BFS column assignment over distinct screens
-  const colBySite = new Map();
-  const queue = [];
-  for (const eid of entryIds) {
-    colBySite.set(eid, 0);
-    queue.push(eid);
-  }
-
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    const d = colBySite.get(cur) || 0;
-    for (const item of pairItems) {
-      if (item.primary.sourceScreenSiteId !== cur) continue;
-      const dst = item.primary.targetScreenSiteId;
-      if (!mountedIds.includes(dst)) continue;
-      if (!colBySite.has(dst)) {
-        colBySite.set(dst, d + 1);
-        queue.push(dst);
-      }
-    }
-  }
-
-  let maxMountedCol = Math.max(0, ...Array.from(colBySite.values()));
-  for (const sid of mountedIds) {
-    if (!colBySite.has(sid)) {
-      const isRoot =
-        siteById.get(sid)?.presentationKind === "root_screen" ||
-        siteById.get(sid)?.presentationKind === "root_tab";
-      colBySite.set(sid, isRoot ? 0 : Math.min(maxMountedCol + 1, 1));
-    }
-  }
-  maxMountedCol = Math.max(0, ...Array.from(colBySite.values()));
-
-  const sitesByCol = Array.from({ length: maxMountedCol + 1 }, () => []);
-  for (const sid of mountedIds) {
-    sitesByCol[colBySite.get(sid) || 0].push(sid);
-  }
-
-  const colGap = 228;
-  const rowGap = 96;
-  const startX = 96;
-  const baseTopY = 104;
-
-  // Order each column by parent barycenter index so branches stay untangled
-  const orderIndexBySite = new Map();
-  sitesByCol[0].forEach((sid, idx) => orderIndexBySite.set(sid, idx));
-  for (let c = 1; c <= maxMountedCol; c++) {
-    sitesByCol[c].sort((a, b) => {
-      const parentsA = pairItems
-        .filter((it) => it.primary.targetScreenSiteId === a && (colBySite.get(it.primary.sourceScreenSiteId) ?? 99) < c)
-        .map((it) => orderIndexBySite.get(it.primary.sourceScreenSiteId) ?? 0);
-      const parentsB = pairItems
-        .filter((it) => it.primary.targetScreenSiteId === b && (colBySite.get(it.primary.sourceScreenSiteId) ?? 99) < c)
-        .map((it) => orderIndexBySite.get(it.primary.sourceScreenSiteId) ?? 0);
-      const avgA = parentsA.length ? parentsA.reduce((x, y) => x + y, 0) / parentsA.length : 99;
-      const avgB = parentsB.length ? parentsB.reduce((x, y) => x + y, 0) / parentsB.length : 99;
-      return avgA - avgB;
-    });
-    sitesByCol[c].forEach((sid, idx) => orderIndexBySite.set(sid, idx));
-  }
-
-  // Compute tallest column height so shorter columns center vertically for balanced tree symmetry
-  const colHeights = sitesByCol.map((list) =>
-    list.length > 0 ? list.length * nodeH + (list.length - 1) * rowGap : 0
-  );
-  const maxColHeight = Math.max(nodeH, ...colHeights);
-
-  const nodeLayoutBySite = new Map();
-  const columnHeaders = [];
-
-  let cursorX = startX;
-  for (let c = 0; c <= maxMountedCol; c++) {
-    const colList = sitesByCol[c];
-    if (colList.length === 0) continue;
-    const colH = colHeights[c];
-    let y = baseTopY + (maxColHeight - colH) * 0.5;
-
-    for (const sid of colList) {
-      nodeLayoutBySite.set(sid, {
-        nodeKey: sid,
-        screenSiteId: sid,
-        site: siteById.get(sid),
-        column: c,
-        tier: 0,
-        x: cursorX,
-        y,
-        width: phoneW,
-        height: nodeH,
-        bezelX: cursorX,
-        bezelY: y + headerH,
-        phoneW,
-        phoneH,
-        states: statesBySite.get(sid) || [],
-        canonicalStates: canonicalStatesBySite.get(sid) || [],
-        isStateNode: false,
-      });
-      y += nodeH + rowGap;
-    }
-    cursorX += phoneW + colGap;
-  }
-
-  if (unmountedIds.length > 0) {
-    let uy = baseTopY;
-    for (const sid of unmountedIds) {
-      nodeLayoutBySite.set(sid, {
-        nodeKey: sid,
-        screenSiteId: sid,
-        site: siteById.get(sid),
-        column: maxMountedCol + 1,
-        tier: 1,
-        x: cursorX,
-        y: uy,
-        width: phoneW,
-        height: headerH + 420,
-        bezelX: cursorX,
-        bezelY: uy + headerH,
-        phoneW,
-        phoneH: 420,
-        states: [],
-        canonicalStates: [],
-        isStateNode: false,
-      });
-      uy += headerH + 420 + 64;
-    }
-    columnHeaders.push({ x: cursorX, y: baseTopY - 30, title: "Unmounted" });
-  }
-
-  // Forward DAG edges only (dstCol > srcCol, or same-column downward when unavoidable)
-  const forwardItems = [];
-  for (const item of pairItems) {
-    const srcNode = nodeLayoutBySite.get(item.primary.sourceScreenSiteId);
-    const dstNode = nodeLayoutBySite.get(item.primary.targetScreenSiteId);
-    if (!srcNode || !dstNode) continue;
-    if (dstNode.column < srcNode.column) continue;
-    if (dstNode.column === srcNode.column && dstNode.y <= srcNode.y) continue;
-    forwardItems.push({ ...item, srcNode, dstNode });
-  }
-
-  const outBySrc = new Map();
-  const inByDst = new Map();
-  for (const fItem of forwardItems) {
-    const sId = fItem.srcNode.screenSiteId;
-    const tId = fItem.dstNode.screenSiteId;
-    if (!outBySrc.has(sId)) outBySrc.set(sId, []);
-    if (!inByDst.has(tId)) inByDst.set(tId, []);
-    outBySrc.get(sId).push(fItem);
-    inByDst.get(tId).push(fItem);
-  }
-  for (const list of outBySrc.values()) {
-    list.sort((a, b) => a.dstNode.y - b.dstNode.y);
-  }
-  for (const list of inByDst.values()) {
-    list.sort((a, b) => a.srcNode.y - b.srcNode.y);
-  }
-
-  // Group adjacent-column edges by column gutter for non-overlapping vertical tracks
-  const byColGutter = new Map();
-  const longSpanItems = [];
-  const sameColItems = [];
-
-  for (const fItem of forwardItems) {
-    if (fItem.dstNode.column === fItem.srcNode.column + 1) {
-      const c = fItem.srcNode.column;
-      if (!byColGutter.has(c)) byColGutter.set(c, []);
-      byColGutter.get(c).push(fItem);
-    } else if (fItem.dstNode.column > fItem.srcNode.column + 1) {
-      longSpanItems.push(fItem);
-    } else {
-      sameColItems.push(fItem);
-    }
-  }
-
-  const routedEdges = [];
-
-  for (const [, items] of byColGutter.entries()) {
-    const coords = items.map((fItem) => {
-      const outList = outBySrc.get(fItem.srcNode.screenSiteId);
-      const outIdx = outList.indexOf(fItem);
-      const outOffset = (outIdx - (outList.length - 1) * 0.5) * 40;
-
-      const inList = inByDst.get(fItem.dstNode.screenSiteId);
-      const inIdx = inList.indexOf(fItem);
-      const inOffset = (inIdx - (inList.length - 1) * 0.5) * 40;
-
-      const x1 = fItem.srcNode.bezelX + phoneW;
-      const y1 = fItem.srcNode.bezelY + phoneH * 0.46 + outOffset;
-      const x2 = fItem.dstNode.bezelX;
-      const y2 = fItem.dstNode.bezelY + phoneH * 0.46 + inOffset;
-      return { x1, y1, x2, y2 };
-    });
-
-    const { tracks, totalTracks } = assignNonOverlappingTracks(
-      coords.map((c) => ({ min: c.y1, max: c.y2 })),
-      12
-    );
-
-    items.forEach((fItem, idx) => {
-      const { x1, y1, x2, y2 } = coords[idx];
-      const gutterCenter = (x1 + x2) * 0.5;
-      const trackOffset = (tracks[idx] - (totalTracks - 1) * 0.5) * 28;
-      const midX = Math.max(x1 + 40, Math.min(x2 - 40, gutterCenter + trackOffset));
-
-      const waypoints =
-        Math.abs(y1 - y2) < 2
-          ? [
-              { x: x1, y: y1 },
-              { x: x2, y: y2 },
-            ]
-          : [
-              { x: x1, y: y1 },
-              { x: midX, y: y1 },
-              { x: midX, y: y2 },
-              { x: x2, y: y2 },
-            ];
-
-      routedEdges.push({
-        edge: fItem.primary,
-        groupedEdges: fItem.group,
-        cleanLabel: formatCleanEdgeLabel(fItem.primary.humanLabel),
-        extraCount: fItem.extraTriggerCount,
-        isReturn: false,
-        isUnverified: fItem.primary.verificationSource === "static_ast_only",
-        x1,
-        y1,
-        x2,
-        y2,
-        pathD: buildRoundedOrthogonalPath(waypoints, 16),
-        labelX: midX,
-        labelY: (y1 + y2) * 0.5,
-        showPill: fItem.primary.verificationSource !== "static_ast_only",
-      });
-    });
-  }
-
-  // Multi-column edges route around intermediate columns so they never cross behind phones
-  let bypassIdx = 0;
-  for (const fItem of longSpanItems) {
-    const x1 = fItem.srcNode.bezelX + phoneW;
-    const y1 = fItem.srcNode.bezelY + phoneH * 0.36;
-    const x2 = fItem.dstNode.bezelX;
-    const y2 = fItem.dstNode.bezelY + phoneH * 0.36;
-
-    const midNodes = Array.from(nodeLayoutBySite.values()).filter(
-      (n) => n.column > fItem.srcNode.column && n.column < fItem.dstNode.column
-    );
-    const minMidY = Math.min(...midNodes.map((n) => n.y));
-    const bypassY = (Number.isFinite(minMidY) ? minMidY : baseTopY) - 52 - bypassIdx * 30;
-    bypassIdx++;
-
-    const exitX = x1 + 64;
-    const entryX = x2 - 64;
-    const waypoints = [
-      { x: x1, y: y1 },
-      { x: exitX, y: y1 },
-      { x: exitX, y: bypassY },
-      { x: entryX, y: bypassY },
-      { x: entryX, y: y2 },
-      { x: x2, y: y2 },
-    ];
-
-    routedEdges.push({
-      edge: fItem.primary,
-      groupedEdges: fItem.group,
-      cleanLabel: formatCleanEdgeLabel(fItem.primary.humanLabel),
-      extraCount: fItem.extraTriggerCount,
-      isReturn: false,
-      isUnverified: fItem.primary.verificationSource === "static_ast_only",
-      x1,
-      y1,
-      x2,
-      y2,
-      pathD: buildRoundedOrthogonalPath(waypoints, 16),
-      labelX: (exitX + entryX) * 0.5,
-      labelY: bypassY,
-      showPill: fItem.primary.verificationSource !== "static_ast_only",
-    });
-  }
-
-  for (const fItem of sameColItems) {
-    const x1 = fItem.srcNode.bezelX + phoneW * 0.5;
-    const y1 = fItem.srcNode.bezelY + phoneH;
-    const x2 = fItem.dstNode.bezelX + phoneW * 0.5;
-    const y2 = fItem.dstNode.y - 8;
-    routedEdges.push({
-      edge: fItem.primary,
-      groupedEdges: fItem.group,
-      cleanLabel: formatCleanEdgeLabel(fItem.primary.humanLabel),
-      extraCount: fItem.extraTriggerCount,
-      isReturn: false,
-      isUnverified: fItem.primary.verificationSource === "static_ast_only",
-      x1,
-      y1,
-      x2,
-      y2,
-      pathD: buildRoundedOrthogonalPath([{ x: x1, y: y1 }, { x: x2, y: y2 }], 16),
-      labelX: x1,
-      labelY: (y1 + y2) * 0.5,
-      showPill: fItem.primary.verificationSource !== "static_ast_only",
-    });
-  }
-
-  return finalizeLayoutResult(nodeLayoutBySite, nodeLayoutBySite, routedEdges, columnHeaders, null);
-}
-
+// ---------------------------------------------------------------------------
+// 4. SINGLE-SCREEN CANONICAL STRIP
+// ---------------------------------------------------------------------------
 function computeSingleScreenCanonicalStrip({
   site,
   canonicalStates,
@@ -1115,35 +1698,32 @@ function computeSingleScreenCanonicalStrip({
   phoneW,
   phoneH,
   headerH,
-  nodeH,
 }) {
   const nodeMap = new Map();
   const primaryBySite = new Map();
-  const colGap = 180;
+  const colGap = 156;
   let cursorX = 96;
   const y = 104;
 
   canonicalStates.forEach((st, idx) => {
     const key = `${site.screenSiteId}::${st.stateId}`;
-    const node = {
-      nodeKey: key,
-      screenSiteId: site.screenSiteId,
-      focusedStateId: st.stateId,
+    const node = makeNode({
       site,
-      column: idx,
-      tier: 0,
+      nodeKey: key,
       x: cursorX,
       y,
-      width: phoneW,
-      height: nodeH,
-      bezelX: cursorX,
-      bezelY: y + headerH,
       phoneW,
       phoneH,
+      headerH,
       states: [st],
       canonicalStates: [st],
+      role: idx === 0 ? "root" : "primary",
+      isAlert: false,
       isStateNode: true,
-    };
+      focusedStateId: st.stateId,
+      column: idx,
+      tier: 0,
+    });
     nodeMap.set(key, node);
     if (idx === 0) primaryBySite.set(site.screenSiteId, node);
     cursorX += phoneW + colGap;
@@ -1161,13 +1741,14 @@ function computeSingleScreenCanonicalStrip({
     if (!match) continue;
     const x1 = nodeA.bezelX + phoneW;
     const y1 = nodeA.bezelY + phoneH * 0.46;
-    const x2 = nodeB.bezelX;
+    const x2 = nodeB.bezelX - 10;
     const y2 = nodeB.bezelY + phoneH * 0.46;
     routedEdges.push({
       edge: match,
       groupedEdges: [match],
       cleanLabel: formatCleanEdgeLabel(match.humanLabel),
       extraCount: 0,
+      tier: "primary",
       isReturn: false,
       isUnverified: false,
       x1,
@@ -1181,17 +1762,41 @@ function computeSingleScreenCanonicalStrip({
     });
   }
 
-  return finalizeLayoutResult(nodeMap, primaryBySite, routedEdges, [], null);
+  return finalizeLayoutResult(nodeMap, primaryBySite, routedEdges, [], null, []);
 }
 
-function finalizeLayoutResult(nodeMap, nodeBySiteMap, routedEdges, columnHeaders, tabSpine) {
-  const visiblePills = routedEdges.filter((r) => r.showPill);
+function appendSecondaryEdges(pairItems, handledPairs, nodeMap, routedEdges) {
+  const secondaryByDst = new Map();
+  for (const item of pairItems) {
+    const srcId = item.primary.sourceScreenSiteId;
+    const dstId = item.primary.targetScreenSiteId;
+    if (handledPairs.has(`${srcId}->${dstId}`)) continue;
+    const srcNode = nodeMap.get(srcId);
+    const dstNode = nodeMap.get(dstId);
+    if (!srcNode || !dstNode) continue;
+    // Skip reverse REPLACE cycle edges back from system states when root->system is already drawn
+    if (srcNode.role === "system_state" && dstNode.role === "root") continue;
+    if (!secondaryByDst.has(dstId)) secondaryByDst.set(dstId, []);
+    secondaryByDst.get(dstId).push({ item, srcNode, dstNode });
+  }
+
+  for (const [, list] of secondaryByDst.entries()) {
+    list.sort((a, b) => a.srcNode.x - b.srcNode.x || a.srcNode.y - b.srcNode.y);
+    list.forEach((entry, idx) => {
+      routedEdges.push(routeSecondaryCurveEdge(entry.item, entry.srcNode, entry.dstNode, idx, list.length));
+    });
+  }
+}
+
+function finalizeLayoutResult(nodeMap, nodeBySiteMap, routedEdges, columnHeaders, tabSpine, zones = []) {
+  // De-collide primary / local visible pills only (secondary pills only show for a single focused screen)
+  const visiblePills = routedEdges.filter((r) => r.showPill && r.tier !== "secondary");
   visiblePills.sort((a, b) => a.labelY - b.labelY || a.labelX - b.labelX);
   for (let i = 0; i < visiblePills.length; i++) {
     for (let j = 0; j < i; j++) {
       if (Math.abs(visiblePills[i].labelX - visiblePills[j].labelX) < 168) {
-        if (Math.abs(visiblePills[i].labelY - visiblePills[j].labelY) < 34) {
-          visiblePills[i].labelY = visiblePills[j].labelY + 34;
+        if (Math.abs(visiblePills[i].labelY - visiblePills[j].labelY) < 36) {
+          visiblePills[i].labelY = visiblePills[j].labelY + 36;
         }
       }
     }
@@ -1202,10 +1807,16 @@ function finalizeLayoutResult(nodeMap, nodeBySiteMap, routedEdges, columnHeaders
     maxX = -Infinity,
     maxY = -Infinity;
   for (const node of nodeMap.values()) {
-    minX = Math.min(minX, node.x - 44);
-    minY = Math.min(minY, node.y - 40);
-    maxX = Math.max(maxX, node.x + node.width + 44);
+    minX = Math.min(minX, node.x - 40);
+    minY = Math.min(minY, node.y - 44);
+    maxX = Math.max(maxX, node.x + node.width + 40);
     maxY = Math.max(maxY, node.y + node.height + 44);
+  }
+  for (const zone of zones) {
+    minX = Math.min(minX, zone.x - 24);
+    minY = Math.min(minY, zone.y - 24);
+    maxX = Math.max(maxX, zone.x + zone.width + 24);
+    maxY = Math.max(maxY, zone.y + zone.height + 24);
   }
   if (tabSpine) {
     minY = Math.min(minY, tabSpine.rootY - 28);
@@ -1213,8 +1824,8 @@ function finalizeLayoutResult(nodeMap, nodeBySiteMap, routedEdges, columnHeaders
   for (const pill of visiblePills) {
     minX = Math.min(minX, pill.labelX - 96);
     maxX = Math.max(maxX, pill.labelX + 96);
-    minY = Math.min(minY, pill.labelY - 28);
-    maxY = Math.max(maxY, pill.labelY + 28);
+    minY = Math.min(minY, pill.labelY - 30);
+    maxY = Math.max(maxY, pill.labelY + 30);
   }
   if (!Number.isFinite(minX)) {
     minX = 0;
@@ -1223,11 +1834,15 @@ function finalizeLayoutResult(nodeMap, nodeBySiteMap, routedEdges, columnHeaders
     maxY = 600;
   }
 
+  const secondaryEdgeCount = routedEdges.filter((e) => e.tier === "secondary").length;
+
   return {
     nodes: Array.from(nodeMap.values()),
     nodeByKey: nodeMap,
     nodeBySite: nodeBySiteMap,
     edges: routedEdges,
+    secondaryEdgeCount,
+    zones,
     columnHeaders,
     tabSpine,
     bounds: {

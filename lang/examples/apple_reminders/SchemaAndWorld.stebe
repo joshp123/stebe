@@ -1,0 +1,13 @@
+module SchemaAndWorld;
+import proto "reminders.proto";
+
+export sample defaultReminders: RemindersCatalog from "default_reminders.textproto";
+
+export service Clock {
+    nowIso() -> String;
+}
+
+export service Persistence {
+    loadCatalog() throws -> RemindersCatalog?;
+    saveCatalog(catalog: RemindersCatalog) throws -> Void;
+}

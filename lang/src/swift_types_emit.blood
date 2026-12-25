@@ -1,0 +1,293 @@
+namespace stebe
+
+pub fn swift_ident(name: str) -> str {
+    let kws = [
+        "repeat", "default", "case", "switch", "class", "struct", "enum", "protocol",
+        "import", "in", "for", "while", "return", "where", "func", "let", "var",
+        "as", "is", "nil", "true", "false", "self", "Self", "super", "init", "deinit",
+        "subscript", "typealias", "operator", "associatedtype", "extension", "guard",
+        "defer", "do", "try", "catch", "throw", "throws", "rethrows", "break",
+        "continue", "fallthrough", "static", "public", "private", "internal",
+        "fileprivate", "open", "mutating", "override",
+    ]
+    for kw in kws {
+        if name == kw { return "`$name`" }
+    }
+    name.clone()
+}
+
+fn swift_weight(w: str) -> str {
+    if w == "bold" || w == "semibold" || w == "medium" || w == "regular" || w == "light" || w == "heavy" || w == "black" {
+        return ".$w"
+    }
+    ".regular"
+}
+
+priv fn swift_system_color(sys: str) -> str {
+    if sys == "system.primary" { return "Color.primary" }
+    if sys == "system.secondary" { return "Color.secondary" }
+    if sys == "system.tertiary" { return "Color(uiColor: .tertiaryLabel)" }
+    if sys == "system.tint" { return "Color.accentColor" }
+    if sys == "system.background" { return "Color(uiColor: .systemBackground)" }
+    if sys == "system.secondaryBackground" { return "Color(uiColor: .secondarySystemBackground)" }
+    if sys == "system.groupedBackground" { return "Color(uiColor: .systemGroupedBackground)" }
+    if sys == "system.secondaryGroupedBackground" { return "Color(uiColor: .secondarySystemGroupedBackground)" }
+    if sys == "system.tertiaryGroupedBackground" { return "Color(uiColor: .tertiarySystemGroupedBackground)" }
+    if sys == "system.fill" { return "Color(uiColor: .tertiarySystemFill)" }
+    if sys == "system.separator" { return "Color(uiColor: .separator)" }
+    if sys == "system.blue" { return "Color.blue" }
+    if sys == "system.red" { return "Color.red" }
+    if sys == "system.orange" { return "Color.orange" }
+    if sys == "system.green" { return "Color.green" }
+    if sys == "system.yellow" { return "Color.yellow" }
+    if sys == "system.indigo" { return "Color.indigo" }
+    if sys == "system.purple" { return "Color.purple" }
+    if sys == "system.pink" { return "Color.pink" }
+    if sys == "system.teal" { return "Color.teal" }
+    if sys == "system.cyan" { return "Color.cyan" }
+    if sys == "system.mint" { return "Color.mint" }
+    if sys == "system.gray" { return "Color.gray" }
+    "Color.primary"
+}
+
+pub fn emit_tokens_swift(td: TokensDecl, mut out: str) {
+    out.push("public enum StebeColor {\n")
+    out.push("    private static func dynamic(_ light: Int, _ dark: Int) -> Color {\n")
+    out.push("        #if canImport(UIKit)\n")
+    out.push("        Color(uiColor: UIColor { traits in\n")
+    out.push("            let rgb = traits.userInterfaceStyle == .dark ? dark : light\n")
+    out.push("            return UIColor(red: CGFloat((rgb >> 16) & 0xFF) / 255, green: CGFloat((rgb >> 8) & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)\n")
+    out.push("        })\n")
+    out.push("        #else\n")
+    out.push("        Color(red: Double((light >> 16) & 0xFF) / 255, green: Double((light >> 8) & 0xFF) / 255, blue: Double(light & 0xFF) / 255)\n")
+    out.push("        #endif\n")
+    out.push("    }\n")
+    for c in td.colors {
+        if !c.system_name.is_empty() {
+            out.push("    public static let ${swift_ident(c.name.text)} = ${swift_system_color(c.system_name)}\n")
+        } else {
+            let lh = c.light_hex.text[1..7]
+            let dh = c.dark_hex.text[1..7]
+            out.push("    public static let ${swift_ident(c.name.text)} = dynamic(0x$lh, 0x$dh)\n")
+        }
+    }
+    out.push("}\n\n")
+
+    out.push("public enum StebeSpace {\n")
+    for s in td.spaces { out.push("    public static let ${swift_ident(s.name.text)}: CGFloat = ${s.value}\n") }
+    out.push("}\n\n")
+
+    out.push("public enum StebeRadius {\n")
+    for r in td.radii { out.push("    public static let ${swift_ident(r.name.text)}: CGFloat = ${r.value}\n") }
+    out.push("}\n\n")
+
+    out.push("public enum StebeHitTarget {\n")
+    for h in td.hit_targets { out.push("    public static let ${swift_ident(h.name.text)}: CGFloat = ${h.value}\n") }
+    out.push("}\n\n")
+
+    out.push("public enum StebeType {\n")
+    for t in td.types {
+        let tn = swift_ident(t.name.text)
+        if !t.text_style.is_empty() {
+            let design_arg = if t.design == "rounded" { ", design: .rounded" }
+                else if t.design == "monospaced" { ", design: .monospaced" }
+                else { "" }
+            let weight_arg = if t.weight.text != "regular" { ", weight: ${swift_weight(t.weight.text)}" } else { "" }
+            let width_mod = if t.design == "condensed" { ".width(.condensed)" } else { "" }
+            if design_arg.is_empty() && weight_arg.is_empty() && width_mod.is_empty() {
+                out.push("    public static let $tn = Font.${t.text_style}\n")
+            } else {
+                out.push("    public static let $tn = Font.system(.${t.text_style}$design_arg$weight_arg)$width_mod\n")
+            }
+        } else if t.weight.text == "condensed" || t.design == "condensed" {
+            let w = if t.weight.text == "condensed" { ".heavy" } else { swift_weight(t.weight.text) }
+            out.push("    public static let $tn = Font.system(size: ${t.point_size}, weight: $w).width(.condensed)\n")
+        } else if t.design == "rounded" {
+            out.push("    public static let $tn = Font.system(size: ${t.point_size}, weight: ${swift_weight(t.weight.text)}, design: .rounded)\n")
+        } else if t.design == "monospaced" {
+            out.push("    public static let $tn = Font.system(size: ${t.point_size}, weight: ${swift_weight(t.weight.text)}, design: .monospaced)\n")
+        } else {
+            out.push("    public static let $tn = Font.system(size: ${t.point_size}, weight: ${swift_weight(t.weight.text)})\n")
+        }
+    }
+    out.push("}\n\n")
+
+    if !td.icons.is_empty() {
+        out.push("public enum StebeIcon {\n")
+        for ic in td.icons {
+            out.push("    public static let ${swift_ident(ic.name.text)} = \"${ic.symbol.text}\"\n")
+        }
+        out.push("}\n\n")
+    }
+
+    out.push("public struct ScrimGradient: View {\n")
+    out.push("    public init() {}\n")
+    out.push("    public var body: some View {\n")
+    out.push("        LinearGradient(stops: [\n")
+    out.push("            .init(color: .clear, location: 0.0),\n")
+    out.push("            .init(color: Color.black.opacity(0.45), location: 0.55),\n")
+    out.push("            .init(color: Color.black.opacity(0.78), location: 1.0),\n")
+    out.push("        ], startPoint: .top, endPoint: .bottom)\n")
+    out.push("    }\n}\n\n")
+}
+
+pub fn emit_role_swift(r: RoleDecl, mut out: str) {
+    let vis = if r.exported { "public " } else { "internal " }
+    out.push("${vis}struct StebeRole_${r.name.text}: ViewModifier {\n")
+    out.push("    public init() {}\n")
+    out.push("    public func body(content: Content) -> some View {\n")
+    out.push("        content\n")
+    out.push("            .font(StebeType.${swift_ident(r.type_token.text)})\n")
+    if r.color_token is .Some(ct) {
+        out.push("            .foregroundStyle(StebeColor.${swift_ident(ct.text)})\n")
+    }
+    if r.uppercase { out.push("            .textCase(.uppercase)\n") }
+    if r.tabular { out.push("            .monospacedDigit()\n") }
+    if r.strikethrough { out.push("            .strikethrough(true)\n") }
+    if r.line_limit > 0 { out.push("            .lineLimit(${r.line_limit})\n") }
+    if r.align_kind == "leading" { out.push("            .multilineTextAlignment(.leading)\n") }
+    else if r.align_kind == "center" { out.push("            .multilineTextAlignment(.center)\n") }
+    else if r.align_kind == "trailing" { out.push("            .multilineTextAlignment(.trailing)\n") }
+    if r.pad_h_token is .Some(ph) {
+        out.push("            .padding(.horizontal, StebeSpace.${swift_ident(ph.text)})\n")
+    } else if r.fill_token.is_some() && r.shape_kind != "circle" {
+        out.push("            .padding(.horizontal, 16)\n")
+    }
+    if r.pad_v_token is .Some(pv) {
+        out.push("            .padding(.vertical, StebeSpace.${swift_ident(pv.text)})\n")
+    } else if r.fill_token.is_some() && r.shape_kind != "circle" {
+        out.push("            .padding(.vertical, 12)\n")
+    }
+    let frame_parts = Vec.new<str>()
+    if r.full_width { frame_parts.push("maxWidth: .infinity") }
+    if r.min_hit_token is .Some(ht) {
+        let htn = swift_ident(ht.text)
+        if r.shape_kind == "circle" {
+            frame_parts.push("width: StebeHitTarget.$htn")
+            frame_parts.push("height: StebeHitTarget.$htn")
+        } else {
+            if !r.full_width { frame_parts.push("minWidth: StebeHitTarget.$htn") }
+            frame_parts.push("minHeight: StebeHitTarget.$htn")
+        }
+    }
+    if !r.align_kind.is_empty() && r.full_width { frame_parts.push("alignment: .${r.align_kind}") }
+    if !frame_parts.is_empty() { out.push("            .frame(${std.text.join(frame_parts, ", ")})\n") }
+    if r.fill_token is .Some(ft) {
+        let ftn = swift_ident(ft.text)
+        if r.shape_kind == "capsule" {
+            out.push("            .background(StebeColor.$ftn, in: Capsule())\n")
+            out.push("            .contentShape(Capsule())\n")
+        } else if r.shape_kind == "circle" {
+            out.push("            .background(StebeColor.$ftn, in: Circle())\n")
+            out.push("            .contentShape(Circle())\n")
+        } else if r.radius_token is .Some(rt) {
+            let rtn = swift_ident(rt.text)
+            out.push("            .background(StebeColor.$ftn, in: RoundedRectangle(cornerRadius: StebeRadius.$rtn, style: .continuous))\n")
+            out.push("            .contentShape(RoundedRectangle(cornerRadius: StebeRadius.$rtn, style: .continuous))\n")
+        } else {
+            out.push("            .background(StebeColor.$ftn)\n")
+        }
+    }
+    if r.border_token is .Some(bt) {
+        let btn = swift_ident(bt.text)
+        if r.shape_kind == "capsule" {
+            out.push("            .overlay { Capsule().strokeBorder(StebeColor.$btn, lineWidth: 1.5) }\n")
+        } else if r.shape_kind == "circle" {
+            out.push("            .overlay { Circle().strokeBorder(StebeColor.$btn, lineWidth: 1.5) }\n")
+        } else if r.radius_token is .Some(rt) {
+            let rtn = swift_ident(rt.text)
+            out.push("            .overlay { RoundedRectangle(cornerRadius: StebeRadius.$rtn, style: .continuous).strokeBorder(StebeColor.$btn, lineWidth: 1.5) }\n")
+        }
+    }
+    if r.button_style == "plain" || (r.button_style.is_empty() && (r.fill_token.is_some() || r.border_token.is_some())) {
+        out.push("            .buttonStyle(.plain)\n")
+    } else if r.button_style == "bordered" {
+        out.push("            .buttonStyle(.bordered)\n")
+    } else if r.button_style == "borderedProminent" {
+        out.push("            .buttonStyle(.borderedProminent)\n")
+    } else if r.button_style == "glass" {
+        out.push("            .buttonStyle(.glass)\n")
+    } else if r.button_style == "glassProminent" {
+        out.push("            .buttonStyle(.glassProminent)\n")
+    }
+    out.push("    }\n}\n\n")
+}
+
+pub fn emit_copy_swift(cp: CopyDecl, mut out: str) {
+    let vis = if cp.exported { "public " } else { "internal " }
+    out.push("${vis}enum ${cp.name.text} {\n")
+    for e in cp.entries {
+        out.push("    public static let ${swift_ident(e.key.text)}: LocalizedStringResource = \"${e.text.text}\"\n")
+    }
+    out.push("}\n\n")
+}
+
+pub fn emit_palette_swift(pal: PaletteDecl, mut out: str) {
+    let vis = if pal.exported { "public " } else { "internal " }
+    let ename = pal.enum_name.text
+    let pname = pal.name.text
+    out.push("${vis}enum StebePalette_$pname {\n")
+    out.push("    public static func fill(for value: $ename) -> Color { value.paletteFill }\n")
+    out.push("    public static func ink(for value: $ename) -> Color { value.paletteInk }\n")
+    out.push("    public static func label(for value: $ename) -> LocalizedStringResource { value.paletteLabel }\n")
+    out.push("    public static var selectableCases: [$ename] { $ename.selectableCases }\n")
+    out.push("}\n\n")
+
+    out.push("${vis}extension $ename {\n")
+    out.push("    private static func stebePaletteColor(_ light: Int, _ dark: Int) -> Color {\n")
+    out.push("        #if canImport(UIKit)\n")
+    out.push("        Color(uiColor: UIColor { traits in\n")
+    out.push("            let rgb = traits.userInterfaceStyle == .dark ? dark : light\n")
+    out.push("            return UIColor(red: CGFloat((rgb >> 16) & 0xFF) / 255, green: CGFloat((rgb >> 8) & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)\n")
+    out.push("        })\n")
+    out.push("        #else\n")
+    out.push("        Color(red: Double((light >> 16) & 0xFF) / 255, green: Double((light >> 8) & 0xFF) / 255, blue: Double(light & 0xFF) / 255)\n")
+    out.push("        #endif\n")
+    out.push("    }\n")
+
+    let selectable = Vec.new<str>()
+    for c in pal.cases {
+        if !c.is_default { selectable.push(".${swift_ident(c.name.text)}") }
+    }
+    out.push("    static var selectableCases: [$ename] {\n")
+    out.push("        [${std.text.join(selectable, ", ")}]\n")
+    out.push("    }\n")
+
+    out.push("    var paletteFill: Color {\n        switch self {\n")
+    for c in pal.cases {
+        let fl = c.fill_light.text[1..7]
+        let fd = c.fill_dark.text[1..7]
+        out.push("        case .${swift_ident(c.name.text)}: Self.stebePaletteColor(0x$fl, 0x$fd)\n")
+    }
+    out.push("        }\n    }\n")
+
+    out.push("    var paletteInk: Color {\n        switch self {\n")
+    for c in pal.cases {
+        let il = c.ink_light.text[1..7]
+        let id = c.ink_dark.text[1..7]
+        out.push("        case .${swift_ident(c.name.text)}: Self.stebePaletteColor(0x$il, 0x$id)\n")
+    }
+    out.push("        }\n    }\n")
+
+    out.push("    var paletteLabel: LocalizedStringResource {\n        switch self {\n")
+    for c in pal.cases {
+        out.push("        case .${swift_ident(c.name.text)}: \"${c.label.text}\"\n")
+    }
+    out.push("        }\n    }\n")
+    out.push("}\n\n")
+}
+
+pub fn emit_service_swift(svc: ServiceDecl, mut out: str) {
+    let vis = if svc.exported { "public " } else { "internal " }
+    out.push("${vis}protocol ${svc.name.text}: Sendable {\n")
+    for m in svc.methods {
+        let ps = Vec.new<str>()
+        for p in m.params { ps.push("${swift_ident(p.name.text)}: ${p.ty}") }
+        let eff = ""
+        if m.is_async { eff.push(" async") }
+        if m.is_throws { eff.push(" throws") }
+        let ret = if m.return_ty == "Void" || m.return_ty.is_empty() { "" } else { " -> ${m.return_ty}" }
+        out.push("    func ${swift_ident(m.name.text)}(${std.text.join(ps, ", ")})$eff$ret\n")
+    }
+    out.push("}\n\n")
+}

@@ -1,0 +1,323 @@
+namespace stebe
+
+// Pure-Blood wire-format Protobuf encoder for `stebe.lang.v1.CompiledApplicationGraph`.
+// Zero JSON: emits canonical proto3 binary bytes decodable by `protoc` and Go/Swift Protobuf.
+
+fn pb_varint(mut b: std.bytes.Bytes, value: u64) {
+    let v = value
+    loop {
+        let lo = (v & 127u64).to_u8()
+        v = v >> 7
+        if v == 0 {
+            b.push_byte(lo)
+            break
+        }
+        b.push_byte(lo | 128u8)
+    }
+}
+
+fn pb_tag(mut b: std.bytes.Bytes, field_no: u64, wire_type: u64) {
+    pb_varint(mut b, (field_no << 3) | wire_type)
+}
+
+fn pb_string(mut b: std.bytes.Bytes, field_no: u64, val: str) {
+    if val.is_empty() { return }
+    pb_tag(mut b, field_no, 2)
+    pb_varint(mut b, val.len())
+    b.push_str(val)
+}
+
+fn pb_uint64(mut b: std.bytes.Bytes, field_no: u64, val: u64) {
+    if val == 0 { return }
+    pb_tag(mut b, field_no, 0)
+    pb_varint(mut b, val)
+}
+
+fn pb_bool(mut b: std.bytes.Bytes, field_no: u64, val: bool) {
+    if !val { return }
+    pb_tag(mut b, field_no, 0)
+    b.push_byte(1u8)
+}
+
+fn pb_msg(mut b: std.bytes.Bytes, field_no: u64, child: std.bytes.Bytes) {
+    pb_tag(mut b, field_no, 2)
+    pb_varint(mut b, child.len())
+    b.push_bytes(child.view_of())
+}
+
+pub fn collect_view_refs(
+    node: ViewNode,
+    m: StebeModule,
+    idx: SymbolIndex,
+    mut comps: Set<str>,
+    mut roles: Set<str>,
+) {
+    if node.kind == "view" {
+        let local_key = "${m.name.text}.${node.name.text}"
+        if idx.symbol_kinds.lookup(local_key) is .Some(k) {
+            if k == "component" || k == "sheet" { let _ = comps.insert(move local_key) }
+        } else {
+            for imp in m.imports {
+                let cand = "${imp.text}.${node.name.text}"
+                if idx.symbol_kinds.lookup(cand) is .Some(k) {
+                    if k == "component" || k == "sheet" { let _ = comps.insert(move cand) }
+                }
+            }
+        }
+    }
+    if node.kind == "peerChoices" {
+        let _ = roles.insert(node.peer_role.text.clone())
+    }
+    for md in node.mods {
+        if md.name.text == "role" && md.args.len() == 1 {
+            let _ = roles.insert(md.args[0].expr.clone())
+        }
+        for mc in md.children {
+            collect_view_refs(mc, m, idx, mut comps, mut roles)
+        }
+    }
+    for ch in node.children {
+        collect_view_refs(ch, m, idx, mut comps, mut roles)
+    }
+    for ec in node.else_children {
+        collect_view_refs(ec, m, idx, mut comps, mut roles)
+    }
+    for cl in node.extra_closures {
+        for ch in cl.children { collect_view_refs(ch, m, idx, mut comps, mut roles) }
+    }
+}
+
+pub fn encode_graph_protobuf(
+    modules: Vec<StebeModule>,
+    idx: SymbolIndex,
+    design: DesignTable,
+    active_variant: str,
+) -> Vec<u8> {
+    let root = std.bytes.Bytes.new()
+
+    let app_name = "StebeModules"
+    for m in modules {
+        for a in m.apps { app_name = a.name.text.clone() }
+    }
+    pb_string(mut root, 1, app_name)
+    pb_string(mut root, 2, active_variant)
+
+    // Field 3: repeated CompiledModule
+    for m in modules {
+        let mb = std.bytes.Bytes.new()
+        pb_string(mut mb, 1, m.name.text)
+        pb_string(mut mb, 2, m.file_path)
+        pb_uint64(mut mb, 3, m.line_count)
+        for imp in m.imports { pb_string(mut mb, 4, imp.text) }
+        for pal in m.palettes { if pal.exported { pb_string(mut mb, 5, pal.name.text) } }
+        for r in m.roles { if r.exported { pb_string(mut mb, 5, r.name.text) } }
+        for svc in m.services { if svc.exported { pb_string(mut mb, 5, svc.name.text) } }
+        for c in m.components { if c.exported { pb_string(mut mb, 5, c.name.text) } }
+        for f in m.flows { if f.exported { pb_string(mut mb, 5, f.name.text) } }
+        pb_msg(mut root, 3, mb)
+    }
+
+    let all_wired = extract_wired_controls(modules)
+
+    // Field 4: repeated CompiledComponent
+    for m in modules {
+        for c in m.components {
+            let cb = std.bytes.Bytes.new()
+            let qname = "${m.name.text}.${c.name.text}"
+            pb_string(mut cb, 1, qname)
+            pb_string(mut cb, 2, m.name.text)
+            pb_bool(mut cb, 3, c.exported)
+            for s in c.required_slots { pb_string(mut cb, 4, s.text) }
+            let used_c = Set.new<str>()
+            let used_r = Set.new<str>()
+            collect_view_refs(c.body, m, idx, mut used_c, mut used_r)
+            for r in used_r.items_view() { pb_string(mut cb, 5, r) }
+            for cc in used_c.items_view() { pb_string(mut cb, 6, cc) }
+            for om in modules {
+                for v in om.variants {
+                    if !v.is_flow_variant && v.target_name.text == c.name.text { pb_string(mut cb, 7, v.name.text) }
+                }
+            }
+            pb_uint64(mut cb, 8, c.name.span.line)
+            for wc in all_wired {
+                if wc.flow_qname != qname { continue }
+                let wcb = std.bytes.Bytes.new()
+                pb_string(mut wcb, 1, wc.from_state)
+                pb_string(mut wcb, 2, wc.control_kind)
+                pb_string(mut wcb, 3, wc.label_expr)
+                pb_string(mut wcb, 4, wc.action_name)
+                pb_string(mut wcb, 5, wc.action_arg)
+                pb_string(mut wcb, 6, wc.target_kind)
+                pb_string(mut wcb, 7, wc.target_name)
+                pb_uint64(mut wcb, 8, wc.line)
+                pb_msg(mut cb, 9, wcb)
+            }
+            pb_msg(mut root, 4, cb)
+        }
+    }
+
+    // Field 5: repeated CompiledFlow
+    for m in modules {
+        for f in m.flows {
+            let fq = "${m.name.text}.${f.name.text}"
+            let fb = std.bytes.Bytes.new()
+            pb_string(mut fb, 1, fq)
+            pb_string(mut fb, 2, m.name.text)
+            pb_bool(mut fb, 3, f.exported)
+            if !f.states.is_empty() { pb_string(mut fb, 4, f.states[0].name.text) }
+            for s in f.states { pb_string(mut fb, 5, s.name.text) }
+            for act in f.actions {
+                let tb = std.bytes.Bytes.new()
+                let ev_pre = if act.is_event { "event_" } else { "" }
+                pb_string(mut tb, 1, act.name.text)
+                if act.present_alert is .Some(al) {
+                    pb_string(mut tb, 2, "${ev_pre}alert")
+                    for fs in act.from_states { pb_string(mut tb, 3, fs.text) }
+                    pb_string(mut tb, 4, al.text)
+                } else if act.present_sheet is .Some(sh) {
+                    pb_string(mut tb, 2, "${ev_pre}sheet")
+                    for fs in act.from_states { pb_string(mut tb, 3, fs.text) }
+                    pb_string(mut tb, 4, sh.text)
+                } else if !act.nav_op.is_empty() {
+                    pb_string(mut tb, 2, "${ev_pre}${act.nav_op}")
+                    for fs in act.from_states { pb_string(mut tb, 3, fs.text) }
+                    pb_string(mut tb, 4, act.target_state.text)
+                } else {
+                    pb_string(mut tb, 2, "${ev_pre}action")
+                    for fs in act.from_states { pb_string(mut tb, 3, fs.text) }
+                    pb_string(mut tb, 4, act.target_state.text)
+                }
+                pb_uint64(mut tb, 6, act.name.span.line)
+                pb_msg(mut fb, 6, tb)
+            }
+            for req in f.requests {
+                let start_tb = std.bytes.Bytes.new()
+                pb_string(mut start_tb, 1, req.name.text)
+                pb_string(mut start_tb, 2, "request_start")
+                for fs in req.from_states { pb_string(mut start_tb, 3, fs.text) }
+                pb_string(mut start_tb, 4, req.pending_state.text)
+                pb_uint64(mut start_tb, 6, req.name.span.line)
+                pb_msg(mut fb, 6, start_tb)
+
+                for arm in req.arms {
+                    let tb = std.bytes.Bytes.new()
+                    pb_string(mut tb, 1, req.name.text)
+                    pb_string(mut tb, 2, "request")
+                    pb_string(mut tb, 3, req.pending_state.text)
+                    pb_string(mut tb, 4, arm.target_state.text)
+                    pb_string(mut tb, 5, arm.case_name.text)
+                    pb_uint64(mut tb, 6, req.name.span.line)
+                    pb_msg(mut fb, 6, tb)
+                }
+            }
+            let used_c = Set.new<str>()
+            let used_r = Set.new<str>()
+            for vw in f.views { collect_view_refs(vw.body, m, idx, mut used_c, mut used_r) }
+            for cc in used_c.items_view() { pb_string(mut fb, 7, cc) }
+            for r in used_r.items_view() { pb_string(mut fb, 8, r) }
+            pb_uint64(mut fb, 9, f.name.span.line)
+            for wc in all_wired {
+                if wc.flow_qname != fq { continue }
+                let wcb = std.bytes.Bytes.new()
+                pb_string(mut wcb, 1, wc.from_state)
+                pb_string(mut wcb, 2, wc.control_kind)
+                pb_string(mut wcb, 3, wc.label_expr)
+                pb_string(mut wcb, 4, wc.action_name)
+                pb_string(mut wcb, 5, wc.action_arg)
+                pb_string(mut wcb, 6, wc.target_kind)
+                pb_string(mut wcb, 7, wc.target_name)
+                pb_uint64(mut wcb, 8, wc.line)
+                pb_msg(mut fb, 10, wcb)
+            }
+            encode_flow_storyboard_decls_pb(f, m, idx, mut fb)
+            pb_msg(mut root, 5, fb)
+        }
+    }
+
+    // Field 6: repeated CompiledRole
+    for rk in design.roles.keys_view() {
+        let .Some(rr) = design.roles.lookup(rk) else { continue }
+        let rb = std.bytes.Bytes.new()
+        pb_string(mut rb, 1, rr.qualified_name)
+        pb_string(mut rb, 2, rr.type_token)
+        pb_uint64(mut rb, 3, rr.type_rank)
+        pb_uint64(mut rb, 4, rr.point_size)
+        pb_string(mut rb, 5, rr.color_token)
+        pb_string(mut rb, 6, rr.fill_token)
+        pb_uint64(mut rb, 7, rr.min_hit_pt)
+        pb_msg(mut root, 6, rb)
+    }
+
+    // Fields 7 & 8: preview/storyboard providers and journeys
+    for m in modules {
+        for a in m.apps {
+            for pb in a.provides {
+                if pb.env_name.text == "live" { continue }
+                if build_provided_model_expr(a, pb.env_name.text) is .Some(pexpr) {
+                    let wb = std.bytes.Bytes.new()
+                    pb_string(mut wb, 1, pb.env_name.text)
+                    pb_string(mut wb, 2, pexpr)
+                    pb_msg(mut root, 7, wb)
+                }
+            }
+            for j in a.journeys {
+                let jb = std.bytes.Bytes.new()
+                pb_string(mut jb, 1, j.name.text)
+                pb_string(mut jb, 2, j.start_tab.text)
+                pb_string(mut jb, 3, j.world_name.text)
+                for st in j.steps {
+                    let s = if st.value.is_empty() { "${st.kind.text} ${st.target}" }
+                        else { "${st.kind.text} ${st.target} ${st.value}" }
+                    pb_string(mut jb, 4, s)
+                }
+                pb_msg(mut root, 8, jb)
+            }
+        }
+    }
+
+    // Fields 9 & 10: Protobuf data contracts and validated textproto samples
+    for m in modules {
+        for pf in m.proto_files {
+            for msg in pf.messages {
+                let pmb = std.bytes.Bytes.new()
+                pb_string(mut pmb, 1, pf.rel_path)
+                pb_string(mut pmb, 2, pf.package_name)
+                pb_string(mut pmb, 3, msg.name)
+                for fld in msg.fields { pb_string(mut pmb, 4, fld) }
+                pb_msg(mut root, 9, pmb)
+            }
+        }
+        for sf in m.sample_files {
+            for sum in sf.summaries {
+                let sdb = std.bytes.Bytes.new()
+                pb_string(mut sdb, 1, sf.name)
+                pb_string(mut sdb, 2, sf.message)
+                pb_string(mut sdb, 3, sf.path)
+                pb_string(mut sdb, 4, sum.entity_type)
+                for eid in sum.entity_ids { pb_string(mut sdb, 5, eid) }
+                pb_msg(mut root, 10, sdb)
+            }
+        }
+    }
+
+    encode_app_storyboard_pb(modules, mut root)
+
+    // Field 15 & 16: tokenised palettes and declared services
+    for m in modules {
+        for pal in m.palettes {
+            let pb = std.bytes.Bytes.new()
+            pb_string(mut pb, 1, "${m.name.text}.${pal.name.text}")
+            pb_string(mut pb, 2, pal.enum_name.text)
+            for c in pal.cases { pb_string(mut pb, 3, c.name.text) }
+            pb_msg(mut root, 15, pb)
+        }
+        for svc in m.services {
+            let sb = std.bytes.Bytes.new()
+            pb_string(mut sb, 1, "${m.name.text}.${svc.name.text}")
+            for sm in svc.methods { pb_string(mut sb, 2, sm.name.text) }
+            pb_msg(mut root, 16, sb)
+        }
+    }
+
+    std.bytes.Bytes.into_vec(move root)
+}

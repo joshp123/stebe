@@ -1,0 +1,5 @@
+Package {
+    name: "stebe"
+    version: "0.2.0"
+    entry: "stebe.main"
+}

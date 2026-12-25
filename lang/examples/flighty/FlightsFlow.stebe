@@ -1,0 +1,127 @@
+module FlightsFlow;
+import DesignSystem;
+import FlightyRoles;
+import SchemaAndWorld;
+import FlightyCopy;
+import FlightsBoardViews;
+import FlightDetailScreen;
+import FlightLookupViews;
+import AddFlightSheet;
+
+export flow MyFlightsFlow(store: FlightyStore) navigation: stack {
+    local searchQuery: String = "";
+    local lookupQuery: String = "JL 44";
+
+    state upcoming;
+    state past;
+    state quickLookup;
+    state lookingUp;
+    state lookupFound;
+    state lookupError;
+    route flightDetail(flightId: String) sample: store.sampleFlightId;
+
+    alert deleteFlightConfirm(flightId: String) sample: store.sampleFlightId {
+        title: FlightsCopy.deleteAlertTitle;
+        message: FlightsCopy.deleteAlertMessage;
+        button FlightsCopy.deleteConfirm(destructive) -> emit store.deleteFlight(id: flightId), dismiss;
+        button FlightsCopy.cancelLabel(cancel) -> dismiss;
+    }
+
+    request lookupFlight(query: String) from quickLookup, lookupError -> lookingUp fails { notFound } {
+        on .found -> become lookupFound;
+        on fail .notFound -> become lookupError;
+    }
+    action showUpcoming from upcoming, past, quickLookup, lookupFound, lookupError { become upcoming; }
+    action showPast from upcoming, past { become past; }
+    action openQuickLookup from upcoming, past, lookupError { become quickLookup; }
+    action addFoundFlight from lookupFound { emit store.addMatchedFlight, become upcoming; }
+    action loadSampleData from upcoming { emit store.loadSampleData, become upcoming; }
+    action openFlightDetail(flightId: String) from upcoming, past, lookupFound { push flightDetail(flightId); }
+    action openAddFlight from upcoming, past {
+        present AddFlightSheet(draft: store.beginNewFlight(), onAdd: store.addFlight);
+    }
+    action requestDeleteFlight(flightId: String) from flightDetail sample: store.sampleFlightId {
+        present alert deleteFlightConfirm(flightId);
+    }
+
+    view upcoming {
+        when(store.hasLoadError) {
+            FlightLoadErrorView(errorMessage: store.loadErrorMessage, onLoadSampleData: loadSampleData);
+        } else {
+            when(searchQuery.isEmpty) {
+                UpcomingBoardView(
+                    store: store,
+                    onShowUpcoming: showUpcoming,
+                    onShowPast: showPast,
+                    onOpenDetail: openFlightDetail,
+                    onOpenQuickLookup: openQuickLookup,
+                    onOpenAddSheet: openAddFlight,
+                )
+                    .searchable(text: $searchQuery, prompt: FlightsCopy.searchPrompt);
+            } else {
+                FlightSearchResultsView(
+                    matches: store.searchFlights(query: searchQuery),
+                    onOpenDetail: openFlightDetail,
+                )
+                    .searchable(text: $searchQuery, prompt: FlightsCopy.searchPrompt);
+            }
+        }
+    }
+
+    view past {
+        when(searchQuery.isEmpty) {
+            PastBoardView(
+                store: store,
+                onShowUpcoming: showUpcoming,
+                onShowPast: showPast,
+                onOpenDetail: openFlightDetail,
+                onOpenQuickLookup: openQuickLookup,
+                onOpenAddSheet: openAddFlight,
+            )
+                .searchable(text: $searchQuery, prompt: FlightsCopy.searchPrompt);
+        } else {
+            FlightSearchResultsView(matches: store.searchFlights(query: searchQuery), onOpenDetail: openFlightDetail)
+                .searchable(text: $searchQuery, prompt: FlightsCopy.searchPrompt);
+        }
+    }
+
+    view quickLookup {
+        QuickLookupScreen(
+            store: store,
+            query: $lookupQuery,
+            onLookup: lookupFlight,
+            onCancel: showUpcoming,
+        );
+    }
+
+    view lookingUp {
+        FlightLoadingScreen();
+    }
+
+    view lookupFound {
+        LookupResultScreen(
+            flight: store.sampleMatchedFlight,
+            onAddFlight: addFoundFlight,
+            onOpenDetail: openFlightDetail,
+            onBack: showUpcoming,
+        );
+    }
+
+    view lookupError {
+        LookupErrorScreen(errorMessage: store.lookupErrorMessage, onRetry: openQuickLookup, onBack: showUpcoming);
+    }
+
+    view flightDetail {
+        when(let leg = store.flight(id: flightId)) {
+            FlightDetailContent(flight: leg, onRequestDelete: requestDeleteFlight);
+        } else {
+            ContentUnavailableView {
+                Label(FlightsCopy.emptyBoardTitle, icon: icon.plane);
+            } description: {
+                Text(FlightsCopy.emptyBoardBody);
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(color.ground);
+        }
+    }
+}

@@ -1,0 +1,61 @@
+module StatusViews;
+import DesignSystem;
+import RemindersCopy;
+
+export component RemindersLoadingView requires {
+    slot loadingIndicator;
+} {
+    VStack(spacing: space.gutter) {
+        slot loadingIndicator {
+            ProgressView();
+            Text(RemindersCopy.loadingLabel).role(statusSecondary);
+        }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(color.ground);
+}
+
+export component RemindersLoadErrorView(
+    errorMessage: String,
+    onRetry: effect(),
+    onLoadSampleData: effect(),
+) requires {
+    slot errorMessage;
+    slot recoveryActions;
+} {
+    ContentUnavailableView {
+        Label(RemindersCopy.loadErrorTitle, icon: icon.errorOctagon);
+    } description: {
+        slot errorMessage {
+            Text(errorMessage);
+        }
+    } actions: {
+        slot recoveryActions {
+            VStack(spacing: space.tight) {
+                Button(RemindersCopy.tryAgainLabel, action: onRetry)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .frame(minHeight: hitTarget.tap);
+                Button(RemindersCopy.loadSampleData, action: onLoadSampleData)
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .frame(minHeight: hitTarget.tap);
+            }
+        }
+    }
+    .navigationTitle(RemindersCopy.listsTitle);
+}
+
+export component RemindersSaveErrorBanner(message: String) requires {
+    slot bannerText;
+} {
+    slot bannerText {
+        HStack(spacing: space.tight) {
+            Icon(icon.errorOctagon).foregroundStyle(color.dangerRed);
+            Text(message).role(errorBannerText);
+        }
+        .padding(space.gutter)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous));
+    }
+}

@@ -581,9 +581,14 @@ public final class MountedGraphExplorer {
                     }
                     let dst = stepResult.snapshot
 
-                    let snapshotChanged = (dst.screenSiteId != snap.screenSiteId)
-                        || (dst.stateId != snap.stateId)
-                        || (dst.fullForegroundDigest != snap.fullForegroundDigest)
+                    let snapshotChanged: Bool
+                    if dst.isCompilerResolved && snap.isCompilerResolved {
+                        snapshotChanged = (dst.screenSiteId != snap.screenSiteId) || (dst.stateId != snap.stateId)
+                    } else {
+                        snapshotChanged = (dst.screenSiteId != snap.screenSiteId)
+                            || (dst.stateId != snap.stateId)
+                            || (dst.fullForegroundDigest != snap.fullForegroundDigest)
+                    }
                     let modelChanged = (!dst.modelStateSummary.isEmpty && dst.modelStateSummary != snap.modelStateSummary)
 
                     if !snapshotChanged && !modelChanged {
@@ -950,6 +955,8 @@ public final class MountedGraphExplorer {
         let sheetDepth: Int
         let navDepth: Int
         let tabIndex: Int
+        let isCompilerResolved: Bool
+        let compiledFlowName: String
     }
 
     private struct CandidateInteraction {
@@ -988,11 +995,13 @@ public final class MountedGraphExplorer {
     ) {
         if window.rootViewController?.presentedViewController != nil {
             window.rootViewController?.dismiss(animated: false)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.015))
         }
         window.rootViewController = nil
+        Thread.current.threadDictionary.removeObject(forKey: "stebe.compiled.screen")
         InvisibleCatalystHost.setApplicationSupportSeedFiles(scenario.applicationSupportSeedFiles)
         stebeClearFrameProbes()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.006))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
 
         let session = scenario.makeSession()
         let hosting = UIHostingController(rootView: session.rootView)
@@ -1078,6 +1087,7 @@ public final class MountedGraphExplorer {
         }
         let harvested = harvestForegroundInteractions(
             snapshot: snap,
+            probedViews: viewsOnLastStep,
             registeredActions: registeredActions,
             exercisedGlobalMenuTitles: exercisedGlobalMenuTitles,
             in: window
@@ -1152,7 +1162,8 @@ public final class MountedGraphExplorer {
                 screenSiteId: "root", swiftTypeName: "RootView", displayTitle: "App",
                 presentationKind: "root_screen", callerScreenSiteId: "", stateId: "default",
                 stateTitle: "Default", modelStateSummary: "", fullForegroundDigest: "",
-                sheetDepth: 0, navDepth: 1, tabIndex: -1
+                sheetDepth: 0, navDepth: 1, tabIndex: -1,
+                isCompilerResolved: false, compiledFlowName: ""
             )
         }
 
@@ -1256,28 +1267,41 @@ public final class MountedGraphExplorer {
         let fgLayerKey = "t\(tabIndex)|s\(sheetDepth)|n\(navDepth)|\(ObjectIdentifier(foregroundVC).hashValue)"
         let probedForFg = viewsByLayerKey[fgLayerKey] ?? latestStepViews
         let hint = (sheetDepth == 0 && navDepth == 1) ? session.activeScreenHint?() : nil
-        let swiftTypeName = hint?.swiftTypeName ?? inferSwiftViewTypeName(
-            for: foregroundVC,
-            probedViews: probedForFg,
-            tabIndex: tabIndex,
-            sheetDepth: sheetDepth,
-            navDepth: navDepth,
-            callerSwiftType: callerSwiftType,
-            visibleTexts: visibleTexts
-        )
+        let compiled = Thread.current.threadDictionary["stebe.compiled.screen"] as? [String: String]
+        let compiledScreenType = compiled?["screenType"] ?? ""
+        let compiledStateRaw = compiled?["stateId"] ?? ""
+        let compiledKind = compiled?["kind"] ?? ""
+        let compiledTitle = compiled?["title"] ?? ""
+        let compiledFlow = compiled?["flow"] ?? ""
+        let isCompilerResolved = !compiledScreenType.isEmpty && !compiledStateRaw.isEmpty
+
+        let effectivePresentationKind = isCompilerResolved && !compiledKind.isEmpty ? compiledKind : presentationKind
+        let swiftTypeName: String = {
+            if isCompilerResolved { return compiledScreenType }
+            return hint?.swiftTypeName ?? inferSwiftViewTypeName(
+                for: foregroundVC,
+                probedViews: probedForFg,
+                tabIndex: tabIndex,
+                sheetDepth: sheetDepth,
+                navDepth: navDepth,
+                callerSwiftType: callerSwiftType,
+                visibleTexts: visibleTexts
+            )
+        }()
         let screenSiteId = slugify(swiftTypeName)
 
         let navTitle = (foregroundVC.navigationItem.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle: String = {
             if let h = hint, !h.displayTitle.isEmpty { return h.displayTitle }
-            if presentationKind == "root_tab" && !rawTabTitle.isEmpty { return rawTabTitle }
+            if effectivePresentationKind == "root_tab" && !rawTabTitle.isEmpty { return rawTabTitle }
             if !navTitle.isEmpty { return navTitle }
+            if isCompilerResolved && !compiledTitle.isEmpty { return compiledTitle }
             return humanizeTypeName(swiftTypeName)
         }()
 
-        let regionId = presentationKind == "modal_sheet" ? "shared-sheets" : baseRegionId
-        let regionTitle = presentationKind == "modal_sheet" ? "Modal Sheets" : baseRegionTitle
-        let regionKind = presentationKind == "modal_sheet" ? "modal_surface" : baseRegionKind
+        let regionId = effectivePresentationKind == "modal_sheet" ? "shared-sheets" : baseRegionId
+        let regionTitle = effectivePresentationKind == "modal_sheet" ? "Modal Sheets" : baseRegionTitle
+        let regionKind = effectivePresentationKind == "modal_sheet" ? "modal_surface" : baseRegionKind
 
         // Universal Snapshot-Exact State Identity (ZERO hardcoded English phrases!)
         let segControls = Self.findViews(ofType: UISegmentedControl.self, in: fgView)
@@ -1339,12 +1363,28 @@ public final class MountedGraphExplorer {
         ].joined(separator: ";")
         let traitHash = Self.shortHexHash(traitSignature, length: 6)
 
+        let fullDigest = visibleElements.map {
+            "\($0.identifier)|\($0.label)|\($0.value)|b=\($0.isButton ? 1 : 0)|e=\($0.isEnabled ? 1 : 0)|s=\($0.isSelected ? 1 : 0)"
+        }.joined(separator: "\n")
+        let contentHash = Self.shortHexHash("\(navTitle)|\(fullDigest)", length: 6)
+
         let (stateId, stateTitle): (String, String) = {
+            if isCompilerResolved {
+                let stSlug = slugify(compiledStateRaw)
+                let stTitle = !navTitle.isEmpty ? navTitle : (!compiledTitle.isEmpty ? compiledTitle : compiledStateRaw)
+                return (stSlug, stTitle)
+            }
             if let h = hint {
                 return (h.stateIdentifier, h.stateTitle)
             }
             var titleParts: [String] = []
             var slugParts: [String] = []
+
+            if !navTitle.isEmpty && (presentationKind == "pushed_detail" || presentationKind == "modal_sheet") {
+                let cleanNav = navTitle.count > 30 ? String(navTitle.prefix(28)) + "…" : navTitle
+                titleParts.append(cleanNav)
+                slugParts.append(slugify(cleanNav))
+            }
 
             if !selectedSegmentTitles.isEmpty {
                 for seg in selectedSegmentTitles {
@@ -1360,13 +1400,12 @@ public final class MountedGraphExplorer {
                 }
             }
 
-            // On modal sheets (or screens without an active segmented picker), include the primary foreground headline
-            // so distinct item detail sheets each get their own exact state without turning scrolled list cells into separate states.
+            // On modal sheets or screens without an active segmented picker or nav title, include the primary foreground headline.
             let useHeadlineInState = (presentationKind == "modal_sheet")
                 || (titleParts.isEmpty && selectedSegmentTitles.isEmpty)
             if useHeadlineInState, !primaryHeadline.isEmpty {
                 let cleanHead = primaryHeadline.count > 30 ? String(primaryHeadline.prefix(28)) + "…" : primaryHeadline
-                if cleanHead.caseInsensitiveCompare(displayTitle) != .orderedSame {
+                if cleanHead.caseInsensitiveCompare(displayTitle) != .orderedSame && !titleParts.contains(cleanHead) {
                     titleParts.append(cleanHead)
                     slugParts.append(slugify(cleanHead))
                 }
@@ -1377,18 +1416,15 @@ public final class MountedGraphExplorer {
                 slugParts.append("from-\(slugify(callerDisplayTitle))")
             }
 
-            // Disambiguate states with different AST branch vectors or enabled/selected control skeletons
+            // Include navTitle and visible foreground content hash so distinct items (and even same-named records
+            // with different fields/durations/attendees) never collapse into one state!
             let subjectForHash = useHeadlineInState ? primaryHeadline : ""
-            let structuralHash = Self.shortHexHash("\(scenarioId)|\(branchHash)|\(traitHash)|\(subjectForHash)", length: 5)
+            let structuralHash = Self.shortHexHash("\(scenarioId)|\(branchHash)|\(traitHash)|\(navTitle)|\(subjectForHash)|\(contentHash)", length: 5)
             let baseSlug = slugParts.isEmpty ? "state" : slugParts.joined(separator: "-")
             let finalId = "\(baseSlug)-\(structuralHash)"
             let finalTitle = titleParts.isEmpty ? displayTitle : titleParts.joined(separator: " · ")
             return (finalId, finalTitle)
         }()
-
-        let fullDigest = visibleElements.map {
-            "\($0.identifier)|\($0.label)|\($0.value)|b=\($0.isButton ? 1 : 0)|e=\($0.isEnabled ? 1 : 0)|s=\($0.isSelected ? 1 : 0)"
-        }.joined(separator: "\n")
 
         let modelSummary = session.modelStateSummary?() ?? ""
 
@@ -1400,7 +1436,7 @@ public final class MountedGraphExplorer {
             screenSiteId: screenSiteId,
             swiftTypeName: swiftTypeName,
             displayTitle: displayTitle,
-            presentationKind: presentationKind,
+            presentationKind: effectivePresentationKind,
             callerScreenSiteId: callerSiteId,
             stateId: stateId,
             stateTitle: stateTitle,
@@ -1408,7 +1444,9 @@ public final class MountedGraphExplorer {
             fullForegroundDigest: fullDigest,
             sheetDepth: sheetDepth,
             navDepth: navDepth,
-            tabIndex: tabIndex
+            tabIndex: tabIndex,
+            isCompilerResolved: isCompilerResolved,
+            compiledFlowName: compiledFlow
         )
     }
 
@@ -1488,6 +1526,7 @@ public final class MountedGraphExplorer {
 
     private func harvestForegroundInteractions(
         snapshot: ResolvedScreenSnapshot,
+        probedViews: [String],
         registeredActions: [RegisteredProbeActionItem],
         exercisedGlobalMenuTitles: Set<String>,
         in window: UIWindow
@@ -1502,14 +1541,30 @@ public final class MountedGraphExplorer {
         let navContainer = snapshot.sheetDepth > 0 ? topVC : (tabVC?.selectedViewController ?? rootVC)
         let navVC = Self.findChildVC(ofType: UINavigationController.self, in: navContainer)
 
-        let fgTextRuns = ExplorerCoreTextReader.captureForegroundRuns(in: fgView, window: window)
+        let activeNavBar: UINavigationBar? = (navVC != nil && !navVC!.isNavigationBarHidden) ? navVC!.navigationBar : nil
+        var fgTextRuns = ExplorerCoreTextReader.captureForegroundRuns(in: fgView, window: window)
+        if let navBar = activeNavBar {
+            fgTextRuns.append(contentsOf: ExplorerCoreTextReader.captureForegroundRuns(in: navBar, window: window))
+        }
 
         var candidates: [CandidateInteraction] = []
         var unverified: [UnverifiedControlNotice] = []
         var seenActionKeys = Set<String>()
 
         // 1. AST-declared non-tap constructs (e.g. swipeActions, DragGesture, UIViewRepresentable)
-        if let astView = astViewsByName[snapshot.swiftTypeName] {
+        // Inspect the resolved view AND active enclosing probed views on root screens so row-level
+        // swipeActions declared on a flow/list view are never silently dropped!
+        var astCheckNames: [String] = [snapshot.swiftTypeName]
+        if snapshot.sheetDepth == 0 && snapshot.navDepth == 1 {
+            if !snapshot.compiledFlowName.isEmpty && !astCheckNames.contains(snapshot.compiledFlowName) {
+                astCheckNames.append(snapshot.compiledFlowName)
+            }
+            for pv in probedViews where !astCheckNames.contains(pv) {
+                astCheckNames.append(pv)
+            }
+        }
+        for vName in astCheckNames {
+            guard let astView = astViewsByName[vName] else { continue }
             for u in astView.unverifiedConstructs where u.kind != "unopened_menu" && u.kind != "unresolved_dynamic_view" {
                 unverified.append(
                     UnverifiedControlNotice(
@@ -1524,24 +1579,38 @@ public final class MountedGraphExplorer {
             }
         }
 
-        // 2. Native UINavigationController `< Back` bar button on pushed screens
-        if snapshot.navDepth > 1, let nav = navVC, !nav.isNavigationBarHidden {
-            let barFrame = nav.navigationBar.convert(nav.navigationBar.bounds, to: window)
-            let backRect = CGRect(x: barFrame.minX + 8, y: barFrame.minY, width: 84, height: max(44, barFrame.height))
-            candidates.append(
-                CandidateInteraction(
-                    step: .popNavigationBack,
-                    nodeId: "uikit-nav-back",
-                    actionKey: "navigationBack",
-                    humanLabel: "Back",
-                    frame: backRect,
-                    kindHint: "NAVIGATION_TRANSITION_KIND_DISMISS",
-                    verificationSource: "verified_navigation_back",
-                    requiresScroll: false,
-                    foldedSiblingCount: 0
+        // 2. Native UINavigationController `< Back` bar button on pushed screens (ONLY when back is NOT hidden!)
+        var handledNavBack = false
+        let prevNavTitle: String = {
+            guard let vcs = navVC?.viewControllers, vcs.count >= 2 else { return "" }
+            return (vcs[vcs.count - 2].navigationItem.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
+        if snapshot.navDepth > 1, let nav = navVC, let navBar = activeNavBar, !fgVC.navigationItem.hidesBackButton {
+            let navBarButtons = Self.collectAccessibilityNodes(in: navBar, window: window)
+                .filter { $0.isButton && $0.isEnabled }
+            let leadingBackBtn = navBarButtons.first { btn in
+                btn.frame.minX < window.bounds.width * 0.35
+                    && (btn.label == "Back"
+                        || btn.identifier == "BackButton"
+                        || (!prevNavTitle.isEmpty && btn.label == prevNavTitle))
+            }
+            if let backBtn = leadingBackBtn {
+                handledNavBack = true
+                candidates.append(
+                    CandidateInteraction(
+                        step: .popNavigationBack,
+                        nodeId: "uikit-nav-back",
+                        actionKey: "navigationBack",
+                        humanLabel: "Back",
+                        frame: backBtn.frame,
+                        kindHint: "NAVIGATION_TRANSITION_KIND_DISMISS",
+                        verificationSource: "verified_navigation_back",
+                        requiresScroll: false,
+                        foldedSiblingCount: 0
+                    )
                 )
-            )
-            seenActionKeys.insert("navigationBack")
+                seenActionKeys.insert("navigationBack")
+            }
         }
 
         // 3. Foreground UISegmentedControl options
@@ -1689,8 +1758,23 @@ public final class MountedGraphExplorer {
         }
 
         // 6. Accessibility Buttons & Cards (at scroll=0 AND after bottom scroll if scrollable)
+        // Includes SwiftUI `.toolbar` buttons living inside `UINavigationBar`!
         func harvestAxPass(scrolledToBottom: Bool, passRuns: [ExplorerTextRun]) {
-            let axNodes = Self.collectAccessibilityNodes(in: fgView, window: window)
+            var axNodes = Self.collectAccessibilityNodes(in: fgView, window: window)
+            if !scrolledToBottom, let navBar = activeNavBar {
+                let navNodes = Self.collectAccessibilityNodes(in: navBar, window: window).filter { btn in
+                    guard btn.isButton && btn.isEnabled else { return false }
+                    if handledNavBack && btn.frame.minX < window.bounds.width * 0.35
+                        && (btn.label == "Back"
+                            || btn.identifier == "BackButton"
+                            || (!prevNavTitle.isEmpty && btn.label == prevNavTitle))
+                    {
+                        return false
+                    }
+                    return true
+                }
+                axNodes.append(contentsOf: navNodes)
+            }
             let segFrames = segmentedControls.map { $0.convert($0.bounds, to: window) }
             let tabBarFrame: CGRect? = (tabVC != nil && snapshot.sheetDepth == 0)
                 ? tabVC!.tabBar.convert(tabVC!.tabBar.bounds, to: window)
@@ -1709,7 +1793,10 @@ public final class MountedGraphExplorer {
 
                 let mid = CGPoint(x: f.midX, y: f.midY)
                 guard window.bounds.contains(mid) else { continue }
-                if let hitView = window.hitTest(mid, with: nil), !hitView.isDescendant(of: fgView) {
+                if let hitView = window.hitTest(mid, with: nil),
+                   !hitView.isDescendant(of: fgView),
+                   !(activeNavBar != nil && hitView.isDescendant(of: activeNavBar!))
+                {
                     continue
                 }
 
@@ -1811,24 +1898,24 @@ public final class MountedGraphExplorer {
             }
         }
 
-        // 7. Compile-time instrumented `.contextMenu` actions (e.g. "Buy something else" -> `BuySomethingElseSheet`)
-        var seenContextSites = Set<String>()
-        for act in registeredActions where act.kind == "context_menu_item" {
-            guard seenContextSites.insert(act.callSiteId).inserted else { continue }
-            let cleanLbl = Self.humanizeActionLabel(act.label)
-            let key = "ctx.\(act.callSiteId)"
-            if seenActionKeys.insert(key).inserted {
-                candidates.append(
-                    CandidateInteraction(
-                        step: .invokeProbeContextAction(callSiteId: act.callSiteId, ordinal: 0, label: cleanLbl),
-                        nodeId: "ctx-\(slugify(cleanLbl))-\(candidates.count + 1)",
-                        actionKey: key,
-                        humanLabel: cleanLbl,
-                        frame: CGRect(x: window.bounds.width * 0.5 - 40, y: window.bounds.height * 0.45, width: 80, height: 36),
-                        kindHint: "",
-                        verificationSource: "verified_context_menu",
-                        requiresScroll: true,
-                        foldedSiblingCount: 0
+        // 7. Compile-time instrumented `.contextMenu` actions lack verified screen geometry on individual rows.
+        // Withhold fabricated clickable edges and record them explicitly as unverified long-press controls.
+        if snapshot.sheetDepth == 0 && snapshot.presentationKind != "modal_sheet" {
+            var seenContextSites = Set<String>()
+            for act in registeredActions where act.kind == "context_menu_item" {
+                guard seenContextSites.insert(act.callSiteId).inserted else { continue }
+                let cleanLbl = Self.humanizeActionLabel(act.label)
+                let parts = act.callSiteId.split(separator: ":")
+                let filePath = parts.count >= 1 ? String(parts[0]) : ""
+                let lineNum = parts.count >= 2 ? (Int(parts[1]) ?? 0) : 0
+                unverified.append(
+                    UnverifiedControlNotice(
+                        kind: "context_menu",
+                        label: cleanLbl,
+                        reason: "Context menu actions require long-press gestures without verified row geometry in tap exploration; clickable preview edge withheld.",
+                        frame: .zero,
+                        filePath: filePath,
+                        line: lineNum
                     )
                 )
             }
@@ -1899,12 +1986,13 @@ public final class MountedGraphExplorer {
             seg.sendActions(for: .valueChanged)
 
         case .popNavigationBack:
-            if let nav = navVC, nav.viewControllers.count > 1 {
-                let barButtons = collectAccessibilityNodes(in: nav.navigationBar, window: window).filter { $0.isButton }
-                if let backBtn = barButtons.first, backBtn.object.accessibilityActivate() {
+            if let nav = navVC, nav.viewControllers.count > 1, !fgVC.navigationItem.hidesBackButton, !nav.isNavigationBarHidden {
+                let barButtons = collectAccessibilityNodes(in: nav.navigationBar, window: window).filter { $0.isButton && $0.isEnabled }
+                if let backBtn = barButtons.first(where: { $0.frame.minX < window.bounds.width * 0.35 }),
+                   backBtn.object.accessibilityActivate()
+                {
                     return
                 }
-                _ = nav.popViewController(animated: false)
             }
 
         case let .toggleSwitch(controlIndex, _):
@@ -1963,7 +2051,11 @@ public final class MountedGraphExplorer {
                     settleWindowLayout(window, duration: 0.025)
                 }
             }
-            let nodes = collectAccessibilityNodes(in: fgView, window: window).filter { $0.isButton && $0.isEnabled }
+            var nodes = collectAccessibilityNodes(in: fgView, window: window).filter { $0.isButton && $0.isEnabled }
+            if let nav = navVC, !nav.isNavigationBarHidden {
+                let navButtons = collectAccessibilityNodes(in: nav.navigationBar, window: window).filter { $0.isButton && $0.isEnabled }
+                nodes.append(contentsOf: navButtons)
+            }
             let exactMatches = nodes.filter { $0.identifier == identifier && $0.label == label }
             let targetNode: AxNodeInfo? = {
                 if ordinal < exactMatches.count { return exactMatches[ordinal] }

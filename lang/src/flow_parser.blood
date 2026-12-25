@@ -1,0 +1,274 @@
+namespace stebe
+
+priv fn Parser.parse_ident_csv(mut p: Parser) -> Vec<Token> fails { Problem } {
+    let out = Vec.new<Token>()
+    out.push(p.expect_ident()?)
+    while p.eat(",") { out.push(p.expect_ident()?) }
+    move out
+}
+
+priv fn Parser.parse_optional_sample(mut p: Parser) -> str fails { Problem } {
+    if !p.eat("sample") { return "" }
+    p.expect(":")?
+    let arg = p.parse_view_arg()?
+    if !arg.label.is_empty() {
+        fail err(arg.span, "E_PARSE", "sample expression cannot have an argument label")
+    }
+    move arg.expr
+}
+
+priv fn Parser.parse_alert(mut p: Parser, is_dialog: bool) -> AlertDecl fails { Problem } {
+    let name = p.expect_ident()?
+    let param_name = ""
+    let param_ty = ""
+    if p.eat("(") && !p.eat(")") {
+        param_name = p.expect_ident()?.text
+        p.expect(":")?
+        param_ty = p.parse_type_name()?
+        p.expect(")")?
+    }
+    let sample_expr = p.parse_optional_sample()?
+    p.expect("{")?
+    let title_expr = ""
+    let message_expr = ""
+    let buttons = Vec.new<AlertButtonDecl>()
+    while !p.eat("}") {
+        let kw = p.expect_ident()?
+        if kw.text == "title" {
+            p.expect(":")?
+            title_expr = p.parse_dotted_path()?.0
+            p.expect_semi()?
+        } else if kw.text == "message" {
+            p.expect(":")?
+            message_expr = p.parse_dotted_path()?.0
+            p.expect_semi()?
+        } else if kw.text == "button" {
+            let lbl = p.parse_dotted_path()?.0
+            let role_kind = ""
+            if p.eat("(") {
+                role_kind = p.expect_ident()?.text
+                p.expect(")")?
+            }
+            p.expect("->")?
+            let emit_eff = ""
+            let emit_arg = ""
+            let target_st = ""
+            let nav_op = ""
+            if p.eat("emit") {
+                emit_eff = p.parse_dotted_path()?.0
+                if p.eat("(") && !p.eat(")") {
+                    let a = p.parse_view_arg()?
+                    emit_arg = if a.label.is_empty() { a.expr } else { "${a.label}: ${a.expr}" }
+                    p.expect(")")?
+                }
+                let _ = p.eat(",")
+            }
+            if p.eat("become") {
+                target_st = p.expect_ident()?.text
+            } else if p.eat("pop") {
+                nav_op = "pop"
+            } else if p.eat("popToRoot") {
+                nav_op = "popToRoot"
+            } else {
+                p.expect("dismiss")?
+            }
+            p.expect_semi()?
+            buttons.push(AlertButtonDecl {
+                label_expr: move lbl, role_kind: move role_kind, nav_op: move nav_op,
+                target_state: move target_st, emit_effect: move emit_eff, emit_arg: move emit_arg, span: kw.span,
+            })
+        } else {
+            fail err(kw.span, "E_PARSE", "unexpected alert field '${kw.text}'")
+        }
+    }
+    AlertDecl {
+        name: move name, is_dialog, param_name: move param_name, param_ty: move param_ty,
+        sample_expr: move sample_expr,
+        title_expr: move title_expr, message_expr: move message_expr, buttons: move buttons,
+    }
+}
+
+pub fn Parser.parse_flow(mut p: Parser, exported: bool) -> FlowDecl fails { Problem } {
+    let name = p.expect_ident()?
+    let params = p.parse_params()?
+    let use_nav_stack = false
+    if p.eat("navigation") {
+        p.expect(":")?
+        let nav_mode = p.expect_ident()?
+        if nav_mode.text != "stack" {
+            fail err(nav_mode.span, "E_PARSE", "navigation mode must be 'stack'")
+        }
+        use_nav_stack = true
+    }
+    p.expect("{")?
+    let locals = Vec.new<LocalVarDecl>()
+    let states = Vec.new<StateDecl>()
+    let actions = Vec.new<ActionDecl>()
+    let alerts = Vec.new<AlertDecl>()
+    let requests = Vec.new<RequestDecl>()
+    let views = Vec.new<StateViewDecl>()
+
+    while !p.eat("}") {
+        if p.at().text == ";" { p.reject_block_semi()?; continue }
+        let kw = p.expect_ident()?
+        if kw.text == "local" {
+            locals.push(p.parse_local_var()?)
+        } else if kw.text == "state" || kw.text == "route" {
+            let is_route = kw.text == "route"
+            let sname = p.expect_ident()?
+            let sp_name = ""
+            let sp_ty = ""
+            if p.eat("(") && !p.eat(")") {
+                sp_name = p.expect_ident()?.text
+                p.expect(":")?
+                sp_ty = p.parse_type_name()?
+                p.expect(")")?
+            }
+            let sample_expr = p.parse_optional_sample()?
+            p.expect_semi()?
+            states.push(StateDecl {
+                name: move sname, param_name: move sp_name, param_ty: move sp_ty,
+                is_route, sample_expr: move sample_expr,
+            })
+        } else if kw.text == "alert" {
+            alerts.push(p.parse_alert(false)?)
+        } else if kw.text == "dialog" {
+            alerts.push(p.parse_alert(true)?)
+        } else if kw.text == "action" || kw.text == "event" {
+            let is_event = kw.text == "event"
+            let aname = p.expect_ident()?
+            let param_name = ""
+            let param_ty = ""
+            if p.eat("(") && !p.eat(")") {
+                param_name = p.expect_ident()?.text
+                p.expect(":")?
+                param_ty = p.parse_type_name()?
+                p.expect(")")?
+            }
+            p.expect("from")?
+            let from_states = p.parse_ident_csv()?
+            let sample_expr = p.parse_optional_sample()?
+            p.expect("{")?
+            let target = Token { kind: TokenKind.Ident, text: "", span: aname.span.clone() }
+            let target_arg = ""
+            let nav_op = ""
+            let emit_eff = ""
+            let present_sheet: Option<Token> = .None
+            let present_args = Vec.new<ViewArg>()
+            let present_alert: Option<Token> = .None
+            let alert_arg = ""
+            if p.eat("emit") {
+                emit_eff = p.parse_dotted_path()?.0
+                let _ = p.eat(",")
+            }
+            if p.eat("present") {
+                if p.eat("alert") || p.eat("dialog") {
+                    present_alert = .Some(p.expect_ident()?)
+                    if p.eat("(") && !p.eat(")") {
+                        alert_arg = p.parse_dotted_path()?.0
+                        p.expect(")")?
+                    }
+                } else {
+                    present_sheet = .Some(p.expect_ident()?)
+                    present_args = p.parse_arg_list()?
+                }
+            } else if p.eat("push") {
+                nav_op = "push"
+                target = p.expect_ident()?
+                if p.eat("(") && !p.eat(")") {
+                    target_arg = p.parse_dotted_path()?.0
+                    p.expect(")")?
+                }
+            } else if p.eat("pop") {
+                nav_op = "pop"
+            } else if p.eat("popToRoot") {
+                nav_op = "popToRoot"
+            } else {
+                p.expect("become")?
+                target = p.expect_ident()?
+                if p.eat("(") && !p.eat(")") {
+                    target_arg = p.parse_dotted_path()?.0
+                    p.expect(")")?
+                }
+            }
+            p.expect_semi()?
+            p.expect("}")?
+            actions.push(ActionDecl {
+                name: move aname, is_event, param_name: move param_name, param_ty: move param_ty,
+                sample_expr: move sample_expr,
+                from_states: move from_states, nav_op: move nav_op, target_state: move target, target_arg: move target_arg,
+                emit_effect: move emit_eff, present_sheet: move present_sheet,
+                present_args: move present_args, present_alert: move present_alert, alert_arg: move alert_arg,
+            })
+        } else if kw.text == "request" {
+            let rname = p.expect_ident()?
+            let param_name = ""
+            let param_ty = ""
+            if p.eat("(") && !p.eat(")") {
+                param_name = p.expect_ident()?.text
+                p.expect(":")?
+                param_ty = p.parse_type_name()?
+                p.expect(")")?
+            }
+            p.expect("from")?
+            let from_states = p.parse_ident_csv()?
+            p.expect("->")?
+            let pending = p.expect_ident()?
+            let fails_cases = Vec.new<Token>()
+            if p.eat("fails") {
+                p.expect("{")?
+                while !p.eat("}") {
+                    fails_cases.push(p.expect_ident()?)
+                    let _ = p.eat(",")
+                }
+            }
+            p.expect("{")?
+            let arms = Vec.new<OutcomeArm>()
+            while !p.eat("}") {
+                p.expect("on")?
+                let is_failure = p.eat("fail")
+                let _ = p.eat(".")
+                let cname = p.expect_ident()?
+                let op_name = ""
+                let op_ty = ""
+                if p.eat("(") && !p.eat(")") {
+                    op_name = p.expect_ident()?.text
+                    p.expect(":")?
+                    op_ty = p.parse_type_name()?
+                    p.expect(")")?
+                }
+                p.expect("->")?
+                p.expect("become")?
+                let target = p.expect_ident()?
+                let targ = ""
+                if p.eat("(") && !p.eat(")") {
+                    targ = p.parse_dotted_path()?.0
+                    p.expect(")")?
+                }
+                p.expect_semi()?
+                arms.push(OutcomeArm {
+                    case_name: move cname, param_name: move op_name, param_ty: move op_ty,
+                    target_state: move target, target_arg: move targ, is_failure,
+                })
+            }
+            requests.push(RequestDecl {
+                name: move rname, param_name: move param_name, param_ty: move param_ty,
+                from_states: move from_states, pending_state: move pending,
+                fails_cases: move fails_cases, arms: move arms,
+            })
+        } else if kw.text == "view" {
+            let sname = p.expect_ident()?
+            p.expect("{")?
+            let body = p.parse_view_node(0)?
+            p.expect("}")?
+            views.push(StateViewDecl { state_name: move sname, body: move body })
+        } else {
+            fail err(kw.span, "E_PARSE", "unexpected flow declaration '${kw.text}'")
+        }
+    }
+    FlowDecl {
+        exported, use_nav_stack, name: move name, params: move params, locals: move locals,
+        states: move states, actions: move actions, alerts: move alerts,
+        requests: move requests, views: move views,
+    }
+}

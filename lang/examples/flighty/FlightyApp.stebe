@@ -1,0 +1,90 @@
+module FlightyApp;
+import DesignSystem;
+import SchemaAndWorld;
+import FlightyCopy;
+import AddFlightSheet;
+import FlightsFlow;
+import PassportFlow;
+import AlertsFlow;
+
+app Flighty {
+    model FlightyStore needs { Clock, Persistence, FlightFeed };
+    appearance dark;
+
+    tab flights(FlightsCopy.tabTitle, icon.plane) -> MyFlightsFlow(store: model, run_lookupFlight: model.lookupFlight);
+    tab passport(PassportCopy.tabTitle, icon.passport) -> FlightPassportFlow(store: model);
+    tab alerts(AlertsCopy.tabTitle, icon.bell) -> AlertsSettingsFlow(
+        store: model,
+        run_syncCalendar: model.syncCalendar,
+    );
+
+    sheet addFlight(draft: FlightRecord) -> AddFlightSheet;
+    sheet proUpgrade(accountLabel: String) -> FlightyProSheet;
+
+    provide live {
+        Clock.Live;
+        Persistence.File;
+        FlightFeed.Live;
+    }
+
+    provide preview {
+        Clock.Fixed("2026-12-25T11:30:00Z");
+        Persistence.InMemory;
+        FlightFeed.Preview;
+    }
+
+    journey browseLiveBoardAndDetail from flights using preview {
+        capture upcomingBoard;
+        tap openFlightDetail;
+        capture flightDetailScreen;
+        tap requestDeleteFlight;
+        capture deleteFlightAlert;
+        dismiss;
+        pop;
+        tap showPast;
+        capture pastBoard;
+        tap showUpcoming;
+    }
+
+    journey quickLookupAndErrorRecovery from flights using preview {
+        tap openQuickLookup;
+        capture quickLookupScreen;
+        tap lookupFlight;
+        reply lookupFlight(notFound);
+        capture lookupErrorScreen;
+        tap openQuickLookup;
+        tap lookupFlight;
+        reply lookupFlight(found);
+        capture lookupFoundScreen;
+        tap addFoundFlight;
+        capture boardAfterAdd;
+    }
+
+    journey addFlightSheetFlow from flights using preview {
+        tap openAddFlight;
+        capture addFlightSheet;
+        dismiss;
+    }
+
+    journey passportYearFilters from passport using preview {
+        capture passportAllTime;
+        tap select2026;
+        capture passport2026;
+        tap select2025;
+        capture passport2025;
+        tap selectAllTime;
+    }
+
+    journey alertsAndCalendarSyncRecovery from alerts using preview {
+        capture alertsHome;
+        tap openProSheet;
+        capture flightyProSheet;
+        dismiss;
+        tap syncCalendar;
+        reply syncCalendar(syncFailed);
+        capture calendarSyncErrorScreen;
+        tap syncCalendar;
+        reply syncCalendar(synced);
+        capture alertsRecovered;
+    }
+}

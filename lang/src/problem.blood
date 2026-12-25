@@ -1,0 +1,134 @@
+namespace stebe
+
+pub struct SourceSpan {
+    file: str,
+    line: u64,
+    column: u64,
+}
+
+pub struct Problem {
+    at: SourceSpan,
+    code: str,
+    message: str,
+    fix: str,
+}
+
+pub struct ProblemList {
+    items: Vec<Problem>,
+}
+
+pub fn span_of(file: str, line: u64, column: u64) -> SourceSpan {
+    SourceSpan { file: file.clone(), line, column }
+}
+
+pub fn err(at: SourceSpan, code: str, message: str) -> Problem {
+    Problem {
+        at: at.clone(),
+        code: code.clone(),
+        message: message.clone(),
+        fix: default_fix_for_code(code),
+    }
+}
+
+pub fn err_fix(at: SourceSpan, code: str, message: str, fix: str) -> Problem {
+    Problem {
+        at: at.clone(),
+        code: code.clone(),
+        message: message.clone(),
+        fix: fix.clone(),
+    }
+}
+
+priv fn default_fix_for_code(code: str) -> str {
+    if code == "E_MISSING_SEMICOLON" {
+        return "add ';' at the end of the statement or run 'stebe fmt'"
+    }
+    if code == "E_UNEXPECTED_SEMICOLON" {
+        return "remove ';' after '}' (blocks end at '}', and modifier chains attach directly after '}')"
+    }
+    if code == "E_NATIVE_VIEW_REMOVED" {
+        return "replace with a first-class Stebe component, palette, shape, or control (Slider, Picker, Toggle, DatePicker, ProgressView, SegmentedRing)"
+    }
+    if code == "E_OLD_SYNTAX" {
+        return "declare domain types in .proto + .textproto (`import proto`, `export sample`) and wire dependencies with `service` / `provide`"
+    }
+    if code == "E_IMPORT_CYCLE" {
+        return "break the module import cycle by moving shared tokens, palettes, services, or types into a lower-level module"
+    }
+    if code == "E_MODULE_SIZE" {
+        return "split large modules into focused UI modules (<= 180 lines) or data modules (<= 300 lines)"
+    }
+    if code == "E_CONTRAST" {
+        return "adjust the foreground/background hex values to meet WCAG 2.1 contrast (4.5:1 body, 3.0:1 large)"
+    }
+    if code == "E_HIT_TARGET" {
+        return "increase the hitTarget token or control frame to at least 44pt"
+    }
+    if code == "E_RAW_COPY" {
+        return "move user-facing text into an `export copy <Deck> { key = \"...\" }` block"
+    }
+    if code == "E_RAW_COLOR" {
+        return "declare a named colour in `tokens` or a tokenised `palette` instead of a raw hex colour"
+    }
+    if code == "E_RAW_SPACING" {
+        return "use a named `space.*` or `radius.*` token from DesignSystem"
+    }
+    if code == "E_RAW_FONT" {
+        return "declare a typed `role` in DesignSystem and attach `.role(<name>)` instead of `.font(...)`"
+    }
+    if code == "E_GLOBAL_STATE" {
+        return "pass the value explicitly as a typed component parameter or `local` state"
+    }
+    if code == "E_PRIVATE_SYMBOL" {
+        return "mark the declaration `export` in its owning module if it is meant to be shared"
+    }
+    if code == "E_SHALLOW_WRAPPER" {
+        return "inline the call directly or add meaningful layout structure and required slots"
+    }
+    if code == "E_SOFT_DEPRECATED" {
+        return "replace the soft-deprecated SwiftUI API with the iOS 27 equivalent named above"
+    }
+    if code == "E_UNWIRED_ACTION" {
+        return "wire a control in the state view to trigger the action, or declare it as `event` if system-triggered"
+    }
+    if code == "E_UNHANDLED_FAILURE" {
+        return "add an `on fail .<failure> -> become <errorState>;` arm for every failure listed in `fails { ... }`"
+    }
+    if code == "E_UNREACHABLE_FAILURE" {
+        return "declare the failure in `fails { ... }` or remove the unreachable failure arm"
+    }
+    if code == "E_MISSING_PROVIDER" {
+        return "bind every required service inside both `provide live { ... }` and `provide preview { ... }`"
+    }
+    if code == "E_UNKNOWN_SERVICE" {
+        return "declare `export service <Name> { ... }` and import its module"
+    }
+    if code == "E_UNREACHABLE_STATE" {
+        return "add a transition or request leading to the state, or remove the dead state"
+    }
+    if code == "E_ILLEGAL_ACTION" {
+        return "add the current state to the action's `from` list or remove the control from this view"
+    }
+    if code == "E_MISSING_SLOT" || code == "E_DROPPED_SLOT" {
+        return "place every declared `slot <name> { ... }` unconditionally in the view body"
+    }
+    if code == "E_DEMOTED_SLOT" {
+        return "keep the slot outside menus or declare `demote <slot> to menu` on the variant"
+    }
+    if code == "E_TERSE_NAME" {
+        return "rename the exported symbol to a descriptive name (>= 4 chars, not generic)"
+    }
+    ""
+}
+
+pub fn format_problem(p: Problem) -> str {
+    let base = "${p.at.file}:${p.at.line}:${p.at.column}: error[${p.code}]: ${p.message}"
+    if p.fix.is_empty() { return move base }
+    "$base\n  fix: ${p.fix}"
+}
+
+pub fn format_problem_list(items: Vec<Problem>) -> str {
+    let lines = Vec.new<str>()
+    for p in items { lines.push(format_problem(p)) }
+    std.text.join(lines, "\n")
+}

@@ -1,0 +1,74 @@
+module NewReminderSheet;
+import DesignSystem;
+import RemindersCopy;
+import SchemaAndWorld;
+
+export sheet NewReminderSheet(
+    draft: Reminder,
+    lists: [ReminderList],
+    onSave: effect(Reminder),
+) requires {
+    slot titleFields;
+    slot scheduleFields;
+    slot detailFields;
+    slot toolbarActions;
+} {
+    local edited: Reminder = draft;
+
+    NavigationStack {
+        Form {
+            Section {
+                slot titleFields {
+                    TextField(RemindersCopy.titlePlaceholder, text: $edited.title);
+                    TextField(RemindersCopy.notesPlaceholder, text: $edited.notes, axis: .vertical);
+                }
+            }
+            Section {
+                Picker(RemindersCopy.listLabel, selection: $edited.listId) {
+                    ForEach(lists) { list in
+                        Text(list.displayName).tag(list.id);
+                    }
+                }
+            }
+            Section {
+                slot scheduleFields {
+                    Toggle(RemindersCopy.dateLabel, isOn: $edited.hasDueDate);
+                    when(edited.hasDueDate) {
+                        DatePicker(
+                            RemindersCopy.dueDateLabel,
+                            selection: $edited.dueDateValue,
+                            displayedComponents: [.date, .hourAndMinute],
+                        );
+                    }
+                    Picker(RemindersCopy.repeatLabel, selection: $edited.repeatRule) {
+                        ForEach(ReminderRepeatRule.selectableCases) { rule in
+                            Text(rule.displayName).tag(rule);
+                        }
+                    }
+                }
+            }
+            Section {
+                slot detailFields {
+                    Toggle(RemindersCopy.flaggedLabel, isOn: $edited.isFlagged);
+                    Picker(RemindersCopy.priorityLabel, selection: $edited.priority) {
+                        ForEach(ReminderPriority.selectableCases) { level in
+                            Text(level.displayName).tag(level);
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(RemindersCopy.newReminder)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            slot toolbarActions {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(RemindersCopy.cancelLabel, action: dismiss);
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(RemindersCopy.addLabel, action: onSave(edited), dismiss);
+                }
+            }
+        }
+    }
+}

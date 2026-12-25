@@ -1,0 +1,159 @@
+module AlertsFlow;
+import DesignSystem;
+import FlightyRoles;
+import SchemaAndWorld;
+import FlightyCopy;
+import AlertsComponents;
+
+export sheet FlightyProSheet(accountLabel: String) requires {
+    slot proHero;
+    slot proFeatures;
+    slot dismissAction;
+} {
+    NavigationStack {
+        ScrollView {
+            VStack(alignment: .leading, spacing: space.section) {
+                slot proHero {
+                    VStack(alignment: .leading, spacing: space.tight) {
+                        HStack(spacing: space.tight) {
+                            Icon(icon.crown).role(goldIconAccent);
+                            Text(AlertsCopy.proBannerTitle).role(flightNumberHeading);
+                            Spacer();
+                            Text(AlertsCopy.proBadge)
+                                .role(proBadge)
+                                .fixedSize(horizontal: true, vertical: false);
+                        }
+                        Text(AlertsCopy.proBannerSubtitle).role(rowSubtitle);
+                        Text(AlertsCopy.proPrice).role(passportMetricValue);
+                        Text(AlertsCopy.proBillingNote).role(rowSubtitleSingle);
+                        Text(accountLabel).role(telemetryLabel);
+                    }
+                    .padding(space.standard)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: radius.card, style: .continuous)
+                            .strokeBorder(color.proGold, lineWidth: raw(1));
+                    }
+                }
+                slot proFeatures {
+                    VStack(alignment: .leading, spacing: space.gutter) {
+                        Text(AlertsCopy.proFeaturesHeading).role(telemetryLabel);
+                        HStack(alignment: .center, spacing: space.tight) {
+                            Icon(icon.radar)
+                                .role(blueIconAccent)
+                                .frame(width: 24);
+                            Text(AlertsCopy.proFeatureOne).role(featureRowBody);
+                        }
+                        HStack(alignment: .center, spacing: space.tight) {
+                            Icon(icon.plane)
+                                .role(blueIconAccent)
+                                .frame(width: 24);
+                            Text(AlertsCopy.proFeatureTwo).role(featureRowBody);
+                        }
+                        HStack(alignment: .center, spacing: space.tight) {
+                            Icon(icon.bell)
+                                .role(blueIconAccent)
+                                .frame(width: 24);
+                            Text(AlertsCopy.proFeatureThree).role(featureRowBody);
+                        }
+                        HStack(alignment: .center, spacing: space.tight) {
+                            Icon(icon.calendar)
+                                .role(blueIconAccent)
+                                .frame(width: 24);
+                            Text(AlertsCopy.proFeatureFour).role(featureRowBody);
+                        }
+                    }
+                    .padding(space.standard)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
+                            .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                    }
+                }
+            }
+            .padding(space.standard);
+        }
+        .background(color.ground)
+        .navigationTitle(AlertsCopy.proSheetTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            slot dismissAction {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(FlightsCopy.doneLabel, action: dismiss);
+                }
+            }
+        }
+    }
+}
+
+export flow AlertsSettingsFlow(store: FlightyStore) navigation: stack {
+    state alertsHome;
+    state syncingCalendar;
+    state calendarSyncError;
+
+    request syncCalendar from alertsHome, calendarSyncError -> syncingCalendar fails { syncFailed } {
+        on .synced -> become alertsHome;
+        on fail .syncFailed -> become calendarSyncError;
+    }
+    action selectAllAlerts from alertsHome { emit store.useAllAlertsProfile, become alertsHome; }
+    action selectCriticalOnly from alertsHome { emit store.useCriticalAlertsProfile, become alertsHome; }
+    action returnToAlerts from calendarSyncError { become alertsHome; }
+    action openProSheet from alertsHome { present FlightyProSheet(accountLabel: store.calendarAccount); }
+
+    view alertsHome {
+        ScrollView {
+            VStack(alignment: .leading, spacing: space.section) {
+                FlightyProBanner(onOpenPro: openProSheet);
+                AlertsProfileBar(
+                    isAll: store.isAllAlertsProfile,
+                    onAll: selectAllAlerts,
+                    onCritical: selectCriticalOnly,
+                );
+                VStack(alignment: .leading, spacing: space.gutter) {
+                    HStack(spacing: space.tight) {
+                        Text(AlertsCopy.channelsHeading).role(sectionHeading);
+                        Spacer();
+                        Text(store.enabledAlertCountText).role(rowSubtitleTrailing);
+                    }
+                    ForEach(store.alertChannels) { channel in
+                        AlertChannelRow(channel: channel, onToggle: store.toggleAlertChannel);
+                    }
+                }
+                CalendarSyncCard(
+                    accountLabel: store.calendarAccount,
+                    statusSummary: store.syncStatusSummary,
+                    onSync: syncCalendar,
+                );
+            }
+            .padding(space.standard);
+        }
+        .background(color.ground)
+        .navigationTitle(AlertsCopy.screenTitle);
+    }
+
+    view syncingCalendar {
+        VStack(spacing: space.gutter) {
+            ProgressView();
+            Text(AlertsCopy.syncingTitle).role(statusMutedCenter);
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(color.ground)
+        .navigationTitle(AlertsCopy.screenTitle);
+    }
+
+    view calendarSyncError {
+        VStack(spacing: space.standard) {
+            Icon(icon.warning).role(redIconAccent);
+            Text(AlertsCopy.syncErrorTitle).role(flightNumberHeading);
+            Text(store.syncErrorMessage).role(statusMutedCenter);
+            Button(AlertsCopy.retrySyncButton, action: syncCalendar).role(primaryActionButton);
+            Button(FlightsCopy.doneLabel, action: returnToAlerts).role(secondaryActionButton);
+        }
+        .padding(space.section)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(color.ground)
+        .navigationTitle(AlertsCopy.screenTitle);
+    }
+}

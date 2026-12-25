@@ -1,0 +1,231 @@
+namespace stebe
+
+pub struct CompiledProject {
+    modules: Vec<StebeModule>,
+    index: SymbolIndex,
+    design: DesignTable,
+}
+
+fn parse_project(dir: str) -> Vec<StebeModule> needs { std.sys.Fs } fails { ProblemList, std.sys.IoError, std.Malformed } {
+    let entries = std.sys.Fs.list(dir)?
+    let stebe_files = Vec.new<str>()
+    for e in entries {
+        if e.name.ends_with(".stebe") {
+            stebe_files.push(e.name.clone())
+        }
+    }
+    stebe_files.sort()
+    if stebe_files.is_empty() {
+        let one = Vec.new<Problem>()
+        one.push(err(span_of(dir, 1, 1), "E_NO_FILES", "no .stebe module files found in '$dir'"))
+        fail ProblemList { items: move one }
+    }
+    let modules = Vec.new<StebeModule>()
+    let parse_errs = Vec.new<Problem>()
+    for fname in stebe_files {
+        let full = std.path.join(dir, fname)
+        let text = std.sys.Fs.read_text(full)?
+        try {
+            modules.push(parse_module(fname, text)?)
+        } catch {
+            Problem { at, code, message, fix } => parse_errs.push(Problem { at, code, message, fix })
+        }
+    }
+    if !parse_errs.is_empty() {
+        fail ProblemList { items: move parse_errs }
+    }
+    move modules
+}
+
+pub fn load_project_dir(dir: str) -> CompiledProject needs { std.sys.Fs } fails { ProblemList, std.sys.IoError, std.Malformed } {
+    let modules = parse_project(dir)?
+    bind_contracts(mut modules, std.path.join(dir, ".stebe-contracts"))?
+    compile_modules_all(move modules)?
+}
+
+pub fn compile_modules_all(move modules: Vec<StebeModule>) -> CompiledProject fails { ProblemList } {
+    let errors = Vec.new<Problem>()
+    let idx = try {
+        build_symbol_index(modules)?
+    } catch {
+        Problem { at, code, message, fix } => {
+            errors.push(Problem { at, code, message, fix })
+            fail ProblemList { items: move errors }
+        }
+    }
+    try { check_module_boundaries(modules, idx)? } catch { Problem { at, code, message, fix } => errors.push(Problem { at, code, message, fix }) }
+    let design_opt: Option<DesignTable> = try {
+        .Some(check_design_system(modules, idx)?)
+    } catch {
+        Problem { at, code, message, fix } => {
+            errors.push(Problem { at, code, message, fix })
+            .None
+        }
+    }
+    check_flows_and_apps(modules, idx, mut errors)
+    let wired_edges = extract_wired_controls(modules)
+    for m in modules {
+        for f in m.flows {
+            check_wired_actions_for_flow(f, "${m.name.text}.${f.name.text}", wired_edges, mut errors)
+        }
+    }
+    check_call_signatures(modules, idx, mut errors)
+    if design_opt is .Some(dref) {
+        check_apple_hig(modules, dref, mut errors)
+    }
+
+    if !errors.is_empty() {
+        fail ProblemList { items: move errors }
+    }
+    let .Some(design) = design_opt else {
+        let one = Vec.new<Problem>()
+        one.push(err(span_of("", 1, 1), "E_INTERNAL", "missing design table"))
+        fail ProblemList { items: move one }
+    }
+    CompiledProject { modules: move modules, index: move idx, design: move design }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: stebe-lang <fmt|check|build|map|sig|impact|compare> ...")
+            return 2
+        }
+        let cmd = args[0]
+        try {
+            if cmd == "fmt" {
+                let target = ""
+                let check_only = false
+                let i = 1u64
+                while i < args.len() {
+                    if args[i] == "--check" { check_only = true }
+                    else if target.is_empty() { target = args[i].clone() }
+                    else {
+                        std.sys.Stdio.eprintln("usage: stebe-lang fmt <dir> [--check]")
+                        return 2
+                    }
+                    i += 1
+                }
+                if target.is_empty() {
+                    std.sys.Stdio.eprintln("usage: stebe-lang fmt <dir> [--check]")
+                    return 2
+                }
+                return run_fmt_command(target, check_only)?
+            }
+            if cmd == "dependencies" {
+                let modules = parse_project(args[1])?
+                std.sys.Stdio.write_out(contract_inputs(modules))?
+                return 0
+            }
+            if cmd == "check" {
+                let proj = load_project_dir(args[1])?
+                std.sys.Stdio.write_out("OK (${proj.modules.len()} modules checked)\n")?
+                return 0
+            }
+            if cmd == "map" {
+                let proj = load_project_dir(args[1])?
+                let out = format_text_map(proj.modules, proj.index, proj.design, "base")
+                std.sys.Stdio.write_out(out)?
+                return 0
+            }
+            if cmd == "sig" {
+                let proj = load_project_dir(args[1])?
+                let out = format_app_sig(proj.modules)
+                std.sys.Stdio.write_out(out)?
+                return 0
+            }
+            if cmd == "impact" {
+                if args.len() < 3 {
+                    std.sys.Stdio.eprintln("usage: stebe-lang impact <projectDir> <symbol>")
+                    return 2
+                }
+                let proj = load_project_dir(args[1])?
+                let out = format_impact(proj.modules, proj.index, args[2])
+                if out.is_empty() {
+                    std.sys.Stdio.eprintln("unknown symbol '${args[2]}'")
+                    return 2
+                }
+                std.sys.Stdio.write_out(out)?
+                return 0
+            }
+            if cmd == "compare" {
+                if args.len() < 3 {
+                    std.sys.Stdio.eprintln("usage: stebe-lang compare <baseDir> <candidateDir>")
+                    return 2
+                }
+                let before = load_project_dir(args[1])?
+                let after = load_project_dir(args[2])?
+                let res = compare_projects(before.modules, before.design, after.modules, after.design)
+                std.sys.Stdio.write_out(res.0)?
+                return if res.1 { 3u8 } else { 0u8 }
+            }
+            if cmd == "build" {
+                if args.len() < 3 {
+                    std.sys.Stdio.eprintln("usage: stebe-lang build <projectDir> <outDir> [--variant <Name>]")
+                    return 2
+                }
+                let variant = "base"
+                if args.len() >= 5 && args[3] == "--variant" { variant = args[4].clone() }
+                let proj = load_project_dir(args[1])?
+                if variant != "base" {
+                    let vfound = for m in proj.modules {
+                        let hit = for v in m.variants {
+                            if v.name.text == variant { break true }
+                        } else { false }
+                        if hit { break true }
+                    } else { false }
+                    if !vfound {
+                        let one = Vec.new<Problem>()
+                        one.push(err(span_of(args[1], 1, 1), "E_UNKNOWN_VARIANT", "unknown variant '$variant'"))
+                        fail ProblemList { items: move one }
+                    }
+                }
+                let out_dir = args[2]
+                let swift_dir = std.path.join(out_dir, "swift")
+                std.sys.Fs.make_dir_all(swift_dir)?
+                for m in proj.modules {
+                    let swift_code = emit_module_swift(m, proj.modules, variant)
+                    std.sys.write_text(std.path.join(swift_dir, "${m.name.text}.swift"), swift_code)?
+                }
+                for m in proj.modules {
+                    for app in m.apps {
+                        let entry = try { emit_application_entry(app)? } catch {
+                            Problem { at, code, message, fix } => {
+                                std.sys.Stdio.eprintln(format_problem(Problem { at, code, message, fix }))
+                                return 1
+                            }
+                        }
+                        std.sys.write_text(std.path.join(out_dir, "Application.swift"), entry)?
+                        let host = emit_storyboard_host(app, m, proj.modules)
+                        std.sys.write_text(std.path.join(out_dir, "StebeStoryboardHost.swift"), host)?
+                        std.sys.write_text(std.path.join(out_dir, "product-name"), app.name.text)?
+                    }
+                }
+                let pb_bytes = encode_graph_protobuf(proj.modules, proj.index, proj.design, variant)
+                std.sys.Fs.write(std.path.join(out_dir, "app_graph.pb"), pb_bytes)?
+                let map_txt = format_text_map(proj.modules, proj.index, proj.design, variant)
+                std.sys.write_text(std.path.join(out_dir, "map.txt"), map_txt)?
+                let sig_txt = format_app_sig(proj.modules)
+                std.sys.write_text(std.path.join(out_dir, "app.sig"), sig_txt)?
+                std.sys.Stdio.write_out("Built ${proj.modules.len()} Swift modules + app_graph.pb + map.txt + app.sig into $out_dir\n")?
+                return 0
+            }
+            std.sys.Stdio.eprintln("unknown command '$cmd'")
+            2
+        } catch {
+            ProblemList { items } => {
+                std.sys.Stdio.eprintln(format_problem_list(items))
+                1
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("io error on $path: $kind")
+                1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("invalid UTF-8 input")
+                1
+            }
+        }
+    }
+}

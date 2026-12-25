@@ -1,0 +1,13 @@
+module SchemaAndWorld;
+import proto "syncups.proto";
+
+export sample defaultSyncUps: SyncUpsCatalog from "default_syncups.textproto";
+
+export service Clock {
+    nowIso() -> String;
+}
+
+export service Persistence {
+    loadSyncUps() throws -> [SyncUp]?;
+    saveSyncUps(items: [SyncUp]) throws -> Void;
+}

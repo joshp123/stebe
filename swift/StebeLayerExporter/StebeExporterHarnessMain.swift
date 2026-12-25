@@ -6,6 +6,7 @@
 // `(deviceProfile, appearance, dynamicTypePreset)` traits live in-place across all variants —
 // cutting cold mounts 8x, keeping memory flat, and testing real responsive SwiftUI re-layout.
 
+import CryptoKit
 import Foundation
 import Observation
 import SwiftUI
@@ -53,7 +54,10 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
     private let exporter = LiveLayerToHtmlFragmentExporter()
     private var pendingJobs: [ScreenRenderJob] = []
     private var compiledManifestData: Data?
-    private var exportedSummaries: [ExportedScreenArtifactSummary] = []
+    private var exportedSummaries: [(Int, ExportedScreenArtifactSummary)] = []
+    private let ioQueue = DispatchQueue(label: "stebe.exporter.io", qos: .userInitiated, attributes: .concurrent)
+    private let ioGroup = DispatchGroup()
+    private let summaryLock = NSLock()
     private var outputDirectoryUrl: URL!
     private var runStartTime = Date()
 
@@ -65,7 +69,9 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
         willConnectTo session: UISceneSession,
         options connectionOptions: UIScene.ConnectionOptions
     ) {
+        #if !targetEnvironment(simulator)
         InvisibleCatalystHost.configureSceneHeadlessState()
+        #endif
         guard let windowScene = scene as? UIWindowScene else {
             fputs("stebe-layer-exporter: expected UIWindowScene\n", stderr)
             exit(1)
@@ -112,6 +118,19 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
             exit(1)
         }
 
+        if let shardSpec = ProcessInfo.processInfo.environment["STEBE_JOB_SHARD"],
+           let slashIdx = shardSpec.firstIndex(of: "/"),
+           let shardIdx = Int(shardSpec[..<slashIdx]),
+           let shardCount = Int(shardSpec[shardSpec.index(after: slashIdx)...]),
+           shardCount > 1, shardIdx >= 0, shardIdx < shardCount
+        {
+            var filtered: [ScreenRenderJob] = []
+            for (idx, job) in pendingJobs.enumerated() where idx % shardCount == shardIdx {
+                filtered.append(job)
+            }
+            self.pendingJobs = filtered
+        }
+
         runAllJobsSynchronously()
         finishRunAndExit()
     }
@@ -143,7 +162,9 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
         window.traitOverrides.userInterfaceStyle = job.appearance.uiInterfaceStyle
         window.overrideUserInterfaceStyle = job.appearance.uiInterfaceStyle
         window.tintAdjustmentMode = .normal
+        #if !targetEnvironment(simulator)
         InvisibleCatalystHost.applyAppKitAppearance(isDark: job.appearance == .dark)
+        #endif
 
         envBox.dynamicTypeSize = job.dynamicTypePreset.swiftUiDynamicTypeSize
         envBox.colorScheme = job.appearance == .dark ? .dark : .light
@@ -157,6 +178,14 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
                 right: 0
             )
             propagateAppearanceTraitsRecursively(from: hc, style: job.appearance.uiInterfaceStyle, contentSize: job.dynamicTypePreset.uiContentSizeCategory)
+        }
+        for otherWindow in window.windowScene?.windows ?? [] where otherWindow !== window && !otherWindow.isHidden {
+            otherWindow.overrideUserInterfaceStyle = job.appearance.uiInterfaceStyle
+            otherWindow.traitOverrides.userInterfaceStyle = job.appearance.uiInterfaceStyle
+            otherWindow.traitOverrides.preferredContentSizeCategory = job.dynamicTypePreset.uiContentSizeCategory
+            if let rootVC = otherWindow.rootViewController {
+                propagateAppearanceTraitsRecursively(from: rootVC, style: job.appearance.uiInterfaceStyle, contentSize: job.dynamicTypePreset.uiContentSizeCategory)
+            }
         }
     }
 
@@ -182,7 +211,10 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
     private func settleHierarchyLayout(on window: PhoneWindow, duration: TimeInterval) {
         window.setNeedsLayout()
         window.layoutIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: duration))
+        CATransaction.flush()
+        if duration > 0 {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: duration))
+        }
         window.layoutIfNeeded()
         var cur = window.rootViewController
         while let presented = cur?.presentedViewController {
@@ -190,7 +222,34 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
             presented.view.layoutIfNeeded()
             cur = presented
         }
+        for otherWindow in window.windowScene?.windows ?? [] where otherWindow !== window && !otherWindow.isHidden {
+            otherWindow.setNeedsLayout()
+            otherWindow.layoutIfNeeded()
+            var otherCur = otherWindow.rootViewController
+            while let presented = otherCur?.presentedViewController {
+                presented.view.setNeedsLayout()
+                presented.view.layoutIfNeeded()
+                otherCur = presented
+            }
+        }
+        CATransaction.flush()
+        #if !targetEnvironment(simulator)
         InvisibleCatalystHost.hideAllAppKitWindows()
+        #endif
+    }
+
+    private func hasActiveModalPresentation(on window: PhoneWindow) -> Bool {
+        if window.rootViewController?.presentedViewController != nil {
+            return true
+        }
+        for otherWindow in window.windowScene?.windows ?? [] where otherWindow !== window && !otherWindow.isHidden {
+            let cls = String(describing: type(of: otherWindow))
+            if cls.contains("RemoteKeyboard") || cls.contains("TextEffects") { continue }
+            if otherWindow.rootViewController != nil && otherWindow.alpha > 0.01 {
+                return true
+            }
+        }
+        return false
     }
 
     private func runAllJobsSynchronously() {
@@ -199,9 +258,12 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
             exit(1)
         }
 
-        for job in pendingJobs {
+        for (jobIndex, job) in pendingJobs.enumerated() {
             autoreleasepool {
-                let stateGroupKey = "\(job.scenarioId)|\(job.screenSiteId)|\(job.stateId)"
+                let expectsModal = job.screenSiteId.contains(".sheet.") || job.screenSiteId.contains(".alert.")
+                let stateGroupKey = job.nativeOnly
+                    ? "\(job.scenarioId)|\(job.screenSiteId)|\(job.stateId)|\(job.appearance.rawValue)"
+                    : "\(job.scenarioId)|\(job.screenSiteId)|\(job.stateId)"
                 let needsFreshMount = (stateGroupKey != activeMountedStateGroupKey) || (window.rootViewController == nil)
 
                 if needsFreshMount {
@@ -209,11 +271,11 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
                         window.rootViewController?.dismiss(animated: false)
                     }
                     window.rootViewController = nil
+                    #if !targetEnvironment(simulator)
                     InvisibleCatalystHost.resetIsolatedAppStorageDefaults()
-                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+                    #endif
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
 
-                    // Mount & replay at baseline device geometry first so replay coordinates/scrolls match exploration 100%,
-                    // then switch traits in-place for each variant!
                     applyWindowVariantTraits(job, on: window)
                     let wrappedRoot = LiveVariantEnvironmentHost(box: envBox, content: job.viewBuilder())
                     let hostingController = UIHostingController(rootView: wrappedRoot)
@@ -227,16 +289,27 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
                     )
                     window.rootViewController = hostingController
                     window.makeKeyAndVisible()
-                    settleHierarchyLayout(on: window, duration: 0.025)
+                    settleHierarchyLayout(on: window, duration: job.nativeOnly ? 0.008 : 0.025)
 
                     if let hook = job.afterMountHook {
                         hook(window)
                     }
                     activeMountedStateGroupKey = stateGroupKey
-                    settleHierarchyLayout(on: window, duration: max(0.02, job.settleDelaySeconds))
+                    if job.nativeOnly && expectsModal {
+                        let deadline = Date(timeIntervalSinceNow: max(0.15, job.settleDelaySeconds))
+                        while !hasActiveModalPresentation(on: window) && Date() < deadline {
+                            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+                        }
+                        applyWindowVariantTraits(job, on: window)
+                        settleHierarchyLayout(on: window, duration: 0.018)
+                    } else if job.nativeOnly {
+                        settleHierarchyLayout(on: window, duration: min(0.012, max(0.004, job.settleDelaySeconds)))
+                    } else {
+                        settleHierarchyLayout(on: window, duration: max(0.02, job.settleDelaySeconds))
+                    }
                 } else {
                     applyWindowVariantTraits(job, on: window)
-                    settleHierarchyLayout(on: window, duration: 0.022)
+                    settleHierarchyLayout(on: window, duration: job.nativeOnly ? 0.008 : 0.022)
                 }
 
                 let result = exporter.export(
@@ -244,7 +317,7 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
                     job: job,
                     expectedSourceTexts: []
                 )
-                writeArtifacts(result: result, job: job)
+                writeArtifacts(result: result, job: job, jobIndex: jobIndex)
             }
         }
 
@@ -254,56 +327,106 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
         window.rootViewController = nil
     }
 
-    private func writeArtifacts(result: ExportedScreenFragmentResult, job: ScreenRenderJob) {
+    private func writeArtifacts(result: ExportedScreenFragmentResult, job: ScreenRenderJob, jobIndex: Int) {
         let stem = job.artifactStem
         let htmlFilename = "\(stem).fragment.html"
         let jsonFilename = "\(stem).element_boxes.json"
         let pngFilename = "\(stem).reference.png"
 
-        let htmlUrl = outputDirectoryUrl.appendingPathComponent(htmlFilename)
-        let jsonUrl = outputDirectoryUrl.appendingPathComponent(jsonFilename)
-        let pngUrl = outputDirectoryUrl.appendingPathComponent(pngFilename)
+        let outDir = outputDirectoryUrl!
+        let htmlUrl = outDir.appendingPathComponent(htmlFilename)
+        let jsonUrl = outDir.appendingPathComponent(jsonFilename)
+        let pngUrl = outDir.appendingPathComponent(pngFilename)
 
-        do {
-            try Data(result.fragmentHtml.utf8).write(to: htmlUrl, options: .atomic)
+        let writeHtml = !job.nativeOnly && !result.fragmentHtml.isEmpty
+        let fragmentHtml = result.fragmentHtml
+        let elementBoxes = result.elementBoxes
+        let preEncodedPng = result.referencePngData
+        let cgImage = result.referenceImage?.cgImage
+        let imageScale = result.referenceImage?.scale ?? 2.0
+        let existingHash = result.contentHash
+        let missingExpectedTexts = result.missingExpectedTexts
+        let vectorTextCount = result.vectorTextCount
+        let vectorPathCount = result.vectorPathCount
+        let gpuFallbackSliceCount = result.gpuFallbackSliceCount
+        let exportDurationMs = result.exportDurationMs
+        let screenSiteId = job.screenSiteId
+        let stateId = job.stateId
+        let deviceProfileId = job.deviceProfile.profileId
+        let appearanceRaw = job.appearance.rawValue
+        let dynamicTypeRaw = job.dynamicTypePreset.rawValue
+        let scenarioId = job.scenarioId
 
-            if let pngData = result.referencePngData {
-                try pngData.write(to: pngUrl, options: .atomic)
-            }
+        ioGroup.enter()
+        ioQueue.async { [weak self] in
+            defer { self?.ioGroup.leave() }
+            do {
+                if writeHtml {
+                    try Data(fragmentHtml.utf8).write(to: htmlUrl, options: .atomic)
+                }
 
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let jsonData = try encoder.encode(result.elementBoxes)
-            try jsonData.write(to: jsonUrl, options: .atomic)
+                let pngData: Data?
+                if let preEncodedPng {
+                    pngData = preEncodedPng
+                } else if let cgImage {
+                    pngData = UIImage(cgImage: cgImage, scale: imageScale, orientation: .up).pngData()
+                } else {
+                    pngData = nil
+                }
 
-            exportedSummaries.append(
-                ExportedScreenArtifactSummary(
-                    screen_site_id: job.screenSiteId,
-                    state_id: job.stateId,
-                    device_profile_id: job.deviceProfile.profileId,
-                    appearance: job.appearance.rawValue,
-                    dynamic_type_size: job.dynamicTypePreset.rawValue,
-                    scenario_id: job.scenarioId,
-                    fragment_html_path: htmlFilename,
+                if let pngData {
+                    try pngData.write(to: pngUrl, options: .atomic)
+                }
+
+                let contentHash: String
+                if !existingHash.isEmpty {
+                    contentHash = existingHash
+                } else {
+                    let hashInput = pngData ?? Data(stem.utf8)
+                    let digest = SHA256.hash(data: hashInput)
+                    contentHash = digest.map { String(format: "%02x", $0) }.joined()
+                }
+
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                let jsonData = try encoder.encode(elementBoxes)
+                try jsonData.write(to: jsonUrl, options: .atomic)
+
+                let summary = ExportedScreenArtifactSummary(
+                    screen_site_id: screenSiteId,
+                    state_id: stateId,
+                    device_profile_id: deviceProfileId,
+                    appearance: appearanceRaw,
+                    dynamic_type_size: dynamicTypeRaw,
+                    scenario_id: scenarioId,
+                    fragment_html_path: writeHtml ? htmlFilename : "",
                     element_boxes_json_path: jsonFilename,
-                    reference_png_path: result.referencePngData != nil ? pngFilename : "",
-                    missing_expected_texts: result.missingExpectedTexts,
-                    content_hash: result.contentHash,
-                    html_byte_count: result.fragmentHtml.utf8.count,
-                    element_box_count: result.elementBoxes.elements.count,
-                    vector_text_count: result.vectorTextCount,
-                    vector_path_count: result.vectorPathCount,
-                    gpu_fallback_slice_count: result.gpuFallbackSliceCount,
-                    export_duration_ms: result.exportDurationMs
+                    reference_png_path: pngData != nil ? pngFilename : "",
+                    missing_expected_texts: missingExpectedTexts,
+                    content_hash: contentHash,
+                    html_byte_count: writeHtml ? fragmentHtml.utf8.count : 0,
+                    element_box_count: elementBoxes.elements.count,
+                    vector_text_count: vectorTextCount,
+                    vector_path_count: vectorPathCount,
+                    gpu_fallback_slice_count: gpuFallbackSliceCount,
+                    export_duration_ms: exportDurationMs
                 )
-            )
-        } catch {
-            fputs("stebe-layer-exporter: failed writing artifacts for \(stem): \(error)\n", stderr)
-            exit(1)
+                if let self {
+                    self.summaryLock.lock()
+                    self.exportedSummaries.append((jobIndex, summary))
+                    self.summaryLock.unlock()
+                }
+            } catch {
+                fputs("stebe-layer-exporter: failed writing artifacts for \(stem): \(error)\n", stderr)
+                exit(1)
+            }
         }
     }
 
     private func finishRunAndExit() {
+        ioGroup.wait()
+        let orderedSummaries = exportedSummaries.sorted { $0.0 < $1.0 }.map { $0.1 }
+
         if let manifestData = compiledManifestData {
             let compiledManifestUrl = outputDirectoryUrl.appendingPathComponent("derived_runtime_manifest.json")
             do {
@@ -314,11 +437,12 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
             }
         }
 
-        let manifestUrl = outputDirectoryUrl.appendingPathComponent("render_manifest.json")
+        let manifestFilename = ProcessInfo.processInfo.environment["STEBE_MANIFEST_FILENAME"] ?? "render_manifest.json"
+        let manifestUrl = outputDirectoryUrl.appendingPathComponent(manifestFilename)
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(exportedSummaries)
+            let data = try encoder.encode(orderedSummaries)
             try data.write(to: manifestUrl, options: .atomic)
         } catch {
             fputs("stebe-layer-exporter: failed writing render_manifest.json: \(error)\n", stderr)
@@ -326,7 +450,11 @@ public final class StebeExporterSceneDelegate: UIResponder, UIWindowSceneDelegat
         }
 
         let totalMs = Int(Date().timeIntervalSince(runStartTime) * 1000)
-        print("stebe-layer-exporter: exported \(exportedSummaries.count) screen(s) to \(outputDirectoryUrl.path) in \(totalMs)ms")
+        print("stebe-layer-exporter: exported \(orderedSummaries.count) screen(s) to \(outputDirectoryUrl.path) in \(totalMs)ms")
+        #if targetEnvironment(simulator)
+        let doneUrl = outputDirectoryUrl.appendingPathComponent("_stebe_export_done")
+        try? Data("ok\n".utf8).write(to: doneUrl, options: .atomic)
+        #endif
         exit(0)
     }
 }
@@ -353,8 +481,10 @@ public enum StebeExporterLauncher {
         }
         StebeExporterJobRegistry.sessionPlanner = sessionPlanner
 
+        #if !targetEnvironment(simulator)
         InvisibleCatalystHost.configureHeadlessRuntime()
         IphoneSystemColourPalette.install(displayScale: 3.0)
+        #endif
 
         UIApplicationMain(
             CommandLine.argc,
@@ -376,8 +506,10 @@ public enum StebeExporterLauncher {
         StebeExporterJobRegistry.compiledManifestProvider = compiledManifestProvider
         StebeExporterJobRegistry.renderJobsProvider = jobsProvider
 
+        #if !targetEnvironment(simulator)
         InvisibleCatalystHost.configureHeadlessRuntime()
         IphoneSystemColourPalette.install(displayScale: 3.0)
+        #endif
 
         UIApplicationMain(
             CommandLine.argc,

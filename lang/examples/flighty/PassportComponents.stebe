@@ -1,0 +1,149 @@
+module PassportComponents;
+import DesignSystem;
+import FlightyRoles;
+import SchemaAndWorld;
+import FlightyCopy;
+
+export component PassportYearBar(
+    isAllTime: Bool,
+    is2026: Bool,
+    is2025: Bool,
+    onAllTime: effect(),
+    on2026: effect(),
+    on2025: effect(),
+) requires {
+    slot allTimePill;
+    slot year2026Pill;
+    slot year2025Pill;
+} {
+    HStack(spacing: space.tight) {
+        slot allTimePill {
+            when(isAllTime) {
+                Button(PassportCopy.filterAllTime, action: onAllTime).role(segmentButtonActive);
+            } else {
+                Button(PassportCopy.filterAllTime, action: onAllTime).role(segmentButtonIdle);
+            }
+        }
+        slot year2026Pill {
+            when(is2026) {
+                Button(PassportCopy.filter2026, action: on2026).role(segmentButtonActive);
+            } else {
+                Button(PassportCopy.filter2026, action: on2026).role(segmentButtonIdle);
+            }
+        }
+        slot year2025Pill {
+            when(is2025) {
+                Button(PassportCopy.filter2025, action: on2025).role(segmentButtonActive);
+            } else {
+                Button(PassportCopy.filter2025, action: on2025).role(segmentButtonIdle);
+            }
+        }
+    }
+}
+
+export component PassportHeroCard(summary: PassportSummary) requires {
+    slot distanceSummary;
+    slot onTimeRing;
+    slot longestStrip;
+} {
+    VStack(alignment: .leading, spacing: space.standard) {
+        HStack(spacing: space.standard) {
+            slot distanceSummary {
+                VStack(alignment: .leading, spacing: space.xs) {
+                    Text(PassportCopy.totalDistanceLabel).role(telemetryLabel);
+                    Text(summary.milesFormatted).role(passportHeroValue);
+                    Text(summary.earthLapsFormatted).role(telemetryValueGreen);
+                    Text(summary.hoursFormatted).role(rowSubtitleSingle);
+                }
+            }
+            Spacer();
+            slot onTimeRing {
+                ZStack {
+                    SegmentedRing(
+                        completed: summary.onTimeFlightCount,
+                        total: summary.ringTotal,
+                        lineWidth: 7,
+                        trackColor: color.elevated,
+                        progressColor: color.proGold,
+                    );
+                    VStack(spacing: space.xxs) {
+                        Text(summary.onTimePercentText).role(telemetryValue);
+                        Text(PassportCopy.onTimeRingLabel).role(telemetryLabel);
+                    }
+                }
+                .frame(width: 96, height: 96);
+            }
+        }
+        slot longestStrip {
+            VStack(alignment: .leading, spacing: space.xs) {
+                HStack(spacing: space.xs) {
+                    Icon(icon.plane).role(goldMicroIcon);
+                    Text(PassportCopy.longestFlightLabel).role(telemetryLabel);
+                    Spacer();
+                }
+                Text(summary.longestFlightText).role(telemetryValue);
+            }
+            .padding(space.gutter)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(color.elevated, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous));
+        }
+    }
+    .padding(space.standard)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
+    .overlay {
+        RoundedRectangle(cornerRadius: radius.card, style: .continuous).strokeBorder(color.proGold, lineWidth: raw(1));
+    }
+}
+
+export component PassportMetricTile(label: LocalizedStringResource, value: String) requires {
+    slot tileBody;
+} {
+    slot tileBody {
+        VStack(alignment: .leading, spacing: space.xs) {
+            Text(label).role(telemetryLabel);
+            Text(value).role(passportMetricValue);
+        }
+        .padding(space.standard)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
+                .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+        }
+    }
+}
+
+export component PassportRankSection(
+    heading: LocalizedStringResource,
+    items: [PassportRankItem],
+    barTint: Color,
+) requires {
+    slot rows;
+} {
+    VStack(alignment: .leading, spacing: space.gutter) {
+        Text(heading).role(sectionHeading);
+        slot rows {
+            VStack(alignment: .leading, spacing: space.standard) {
+                ForEach(items) { item in
+                    VStack(alignment: .leading, spacing: space.xs) {
+                        HStack(spacing: space.tight) {
+                            Text(item.title).role(rowTitle);
+                            Spacer();
+                            Text(item.metricLabel).role(telemetryValueTrailing);
+                        }
+                        Text(item.subtitle).role(rowSubtitleSingle);
+                        ProgressView(value: item.shareFraction).tint(barTint);
+                    }
+                }
+            }
+            .padding(space.standard)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
+                    .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+            }
+        }
+    }
+}

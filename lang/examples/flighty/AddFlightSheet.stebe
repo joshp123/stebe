@@ -1,0 +1,58 @@
+module AddFlightSheet;
+import DesignSystem;
+import FlightyRoles;
+import SchemaAndWorld;
+import FlightyCopy;
+
+export sheet AddFlightSheet(draft: FlightRecord, onAdd: effect(FlightRecord)) requires {
+    slot flightFields;
+    slot routeFields;
+    slot gateFields;
+    slot toolbarActions;
+} {
+    local edited: FlightRecord = draft;
+
+    NavigationStack {
+        Form {
+            Section(FlightsCopy.flightSection) {
+                slot flightFields {
+                    TextField(FlightsCopy.flightNumberLabel, text: $edited.flightNumber);
+                    TextField(FlightsCopy.airlineLabel, text: $edited.airline);
+                    Picker(FlightsCopy.statusLabel, selection: $edited.status) {
+                        ForEach(FlightStatus.selectableCases) { statusCase in
+                            Text(statusCase.displayName).tag(statusCase);
+                        }
+                    }
+                }
+            }
+            Section(FlightsCopy.routeSection) {
+                slot routeFields {
+                    TextField(FlightsCopy.originCodeLabel, text: $edited.originCode);
+                    TextField(FlightsCopy.originCityLabel, text: $edited.originCity);
+                    TextField(FlightsCopy.destCodeLabel, text: $edited.destCode);
+                    TextField(FlightsCopy.destCityLabel, text: $edited.destCity);
+                }
+            }
+            Section(FlightsCopy.scheduleSection) {
+                slot gateFields {
+                    TextField(FlightsCopy.depTimeLabel, text: $edited.depTimeDisplay);
+                    TextField(FlightsCopy.arrTimeLabel, text: $edited.arrTimeDisplay);
+                    TextField(FlightsCopy.gateLabel, text: $edited.depGate);
+                    TextField(FlightsCopy.seatLabel, text: $edited.seat);
+                }
+            }
+        }
+        .navigationTitle(FlightsCopy.addFlightTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            slot toolbarActions {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(FlightsCopy.cancelLabel, action: dismiss);
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(FlightsCopy.saveLabel, action: onAdd(edited), dismiss);
+                }
+            }
+        }
+    }
+}

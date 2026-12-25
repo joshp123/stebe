@@ -1,0 +1,53 @@
+module SyncUpsListScreen;
+import DesignSystem;
+import CopyDeck;
+import SchemaAndWorld;
+
+export component SyncUpsLoadingView requires {
+    slot loadingIndicator;
+} {
+    slot loadingIndicator {
+        VStack(spacing: space.gutter) {
+            ProgressView();
+            Text(SyncCopy.loadingLabel).role(rowSecondary);
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(color.ground);
+    }
+}
+
+export component SyncUpsLoadErrorView(
+    errorMessage: String,
+    onLoadSampleData: effect(),
+    onAddSyncUp: effect(),
+) requires {
+    slot errorState;
+} {
+    slot errorState {
+        ContentUnavailableView {
+            Label(SyncCopy.loadErrorTitle, icon: icon.errorOctagon);
+        } description: {
+            Text(errorMessage);
+        } actions: {
+            Button(SyncCopy.loadSampleData, action: onLoadSampleData)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large);
+        }
+        .navigationTitle(SyncCopy.listTitle)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: onAddSyncUp) { Icon(icon.add); }
+            }
+        }
+    }
+}
+
+export component SyncUpsSaveErrorBanner(message: String) requires {
+    slot errorBanner;
+} {
+    slot errorBanner {
+        Section {
+            Label(message, icon: icon.errorOctagon).role(rowSecondary);
+        }
+    }
+}

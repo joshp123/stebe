@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package reminders.v1;
+
+enum ReminderListColor {
+  REMINDER_LIST_COLOR_UNSPECIFIED = 0;
+  REMINDER_LIST_COLOR_BLUE = 1;
+  REMINDER_LIST_COLOR_RED = 2;
+  REMINDER_LIST_COLOR_ORANGE = 3;
+  REMINDER_LIST_COLOR_YELLOW = 4;
+  REMINDER_LIST_COLOR_GREEN = 5;
+  REMINDER_LIST_COLOR_TEAL = 6;
+  REMINDER_LIST_COLOR_INDIGO = 7;
+  REMINDER_LIST_COLOR_PURPLE = 8;
+  REMINDER_LIST_COLOR_PINK = 9;
+  REMINDER_LIST_COLOR_GRAY = 10;
+}
+
+enum ReminderListIcon {
+  REMINDER_LIST_ICON_UNSPECIFIED = 0;
+  REMINDER_LIST_ICON_LIST_BULLET = 1;
+  REMINDER_LIST_ICON_CART = 2;
+  REMINDER_LIST_ICON_BRIEFCASE = 3;
+  REMINDER_LIST_ICON_AIRPLANE = 4;
+  REMINDER_LIST_ICON_HOUSE = 5;
+  REMINDER_LIST_ICON_HEART = 6;
+  REMINDER_LIST_ICON_STAR = 7;
+  REMINDER_LIST_ICON_BOOK = 8;
+  REMINDER_LIST_ICON_WRENCH = 9;
+}
+
+enum ReminderPriority {
+  REMINDER_PRIORITY_UNSPECIFIED = 0;
+  REMINDER_PRIORITY_NONE = 1;
+  REMINDER_PRIORITY_LOW = 2;
+  REMINDER_PRIORITY_MEDIUM = 3;
+  REMINDER_PRIORITY_HIGH = 4;
+}
+
+enum ReminderRepeatRule {
+  REMINDER_REPEAT_RULE_UNSPECIFIED = 0;
+  REMINDER_REPEAT_RULE_NEVER = 1;
+  REMINDER_REPEAT_RULE_DAILY = 2;
+  REMINDER_REPEAT_RULE_WEEKLY = 3;
+  REMINDER_REPEAT_RULE_MONTHLY = 4;
+}
+
+message ReminderList {
+  string id = 1;
+  string name = 2;
+  ReminderListColor color = 3;
+  ReminderListIcon icon = 4;
+}
+
+message Reminder {
+  string id = 1;
+  string list_id = 2;
+  string title = 3;
+  string notes = 4;
+  string due_date_iso = 5;
+  bool is_completed = 6;
+  string completed_at_iso = 7;
+  bool is_flagged = 8;
+  ReminderPriority priority = 9;
+  ReminderRepeatRule repeat_rule = 10;
+  string location_note = 11;
+}
+
+message RemindersCatalog {
+  repeated ReminderList lists = 1;
+  repeated Reminder reminders = 2;
+}

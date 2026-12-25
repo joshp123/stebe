@@ -1,0 +1,132 @@
+namespace stebe
+
+pub fn Parser.parse_app(mut p: Parser) -> AppDecl fails { Problem } {
+    let name = p.expect_ident()?
+    p.expect("{")?
+    let swift_imports = Vec.new<Token>()
+    let model_tok = Token { kind: TokenKind.Ident, text: "", span: name.span.clone() }
+    let model_needs = Vec.new<Token>()
+    let appearance = ""
+    let root_flow: Option<Token> = .None
+    let root_flow_arg = ""
+    let root_flow_args = Vec.new<ViewArg>()
+    let tabs = Vec.new<TabDecl>()
+    let sheets = Vec.new<SheetDecl>()
+    let provides = Vec.new<ProvideBlock>()
+    let journeys = Vec.new<JourneyDecl>()
+
+    while !p.eat("}") {
+        if p.at().text == ";" { p.reject_block_semi()?; continue }
+        let kw = p.expect_ident()?
+        if kw.text == "swiftImport" {
+            swift_imports.push(p.expect_ident()?)
+            p.expect_semi()?
+        } else if kw.text == "model" {
+            model_tok = p.expect_ident()?
+            if p.eat("needs") {
+                p.expect("{")?
+                while !p.eat("}") {
+                    model_needs.push(p.expect_ident()?)
+                    let _ = p.eat(",")
+                }
+            }
+            p.expect_semi()?
+        } else if kw.text == "provide" {
+            provides.push(p.parse_provide_block()?)
+        } else if kw.text == "appearance" {
+            let mode = p.expect_ident()?
+            if mode.text != "dark" && mode.text != "light" && mode.text != "system" {
+                fail err(mode.span, "E_PARSE", "appearance must be 'dark', 'light', or 'system'")
+            }
+            p.expect_semi()?
+            appearance = mode.text
+        } else if kw.text == "root" {
+            p.expect("->")?
+            let rf = p.expect_ident()?
+            let fargs = p.parse_arg_list()?
+            p.expect_semi()?
+            let rendered = Vec.new<str>()
+            for fa in fargs {
+                let ev = map_token_expr(fa.expr)
+                if fa.label.is_empty() { rendered.push(move ev) }
+                else { rendered.push("${fa.label}: $ev") }
+            }
+            root_flow = .Some(move rf)
+            root_flow_arg = std.text.join(rendered, ", ")
+            root_flow_args = move fargs
+        } else if kw.text == "tab" {
+            let tname = p.expect_ident()?
+            p.expect("(")?
+            let title = p.parse_dotted_path()?.0
+            p.expect(",")?
+            let icon_res = p.parse_dotted_path()?
+            p.expect(")")?
+            p.expect("->")?
+            let flow_ref = p.expect_ident()?
+            let flow_args = p.parse_arg_list()?
+            p.expect_semi()?
+            let rendered_fargs = Vec.new<str>()
+            for fa in flow_args {
+                let ev = map_token_expr(fa.expr)
+                if fa.label.is_empty() { rendered_fargs.push(move ev) }
+                else { rendered_fargs.push("${fa.label}: $ev") }
+            }
+            let flow_arg = std.text.join(rendered_fargs, ", ")
+            tabs.push(TabDecl {
+                name: move tname, title_expr: move title,
+                icon_expr: move icon_res.0, icon_span: icon_res.2,
+                flow_ref: move flow_ref, flow_arg: move flow_arg,
+                flow_args: move flow_args,
+            })
+        } else if kw.text == "sheet" {
+            let sname = p.expect_ident()?
+            let pname = ""
+            let pty = ""
+            if p.eat("(") && !p.eat(")") {
+                pname = p.expect_ident()?.text
+                p.expect(":")?
+                pty = p.parse_type_name()?
+                p.expect(")")?
+            }
+            p.expect("->")?
+            let flow_ref = p.expect_ident()?
+            p.expect_semi()?
+            sheets.push(SheetDecl { name: move sname, param_name: move pname, param_ty: move pty, flow_ref: move flow_ref })
+        } else if kw.text == "world" {
+            fail err_fix(
+                kw.span,
+                "E_OLD_SYNTAX",
+                "legacy 'app { world ... }' declaration has been removed",
+                "replace `world` with `provide live { ... }` and `provide preview { ... }` blocks",
+            )
+        } else if kw.text == "journey" {
+            let jname = p.expect_ident()?
+            let start_tab = Token { kind: TokenKind.Ident, text: "root", span: jname.span.clone() }
+            if p.eat("from") { start_tab = p.expect_ident()? }
+            p.expect("using")?
+            let world_name = p.expect_ident()?
+            p.expect("{")?
+            let steps = Vec.new<JourneyStep>()
+            while !p.eat("}") {
+                let sk = p.expect_ident()?
+                let target = if sk.text == "dismiss" || sk.text == "pop" { "" } else { p.parse_dotted_path()?.0 }
+                let val = ""
+                if p.eat("(") && !p.eat(")") {
+                    val = p.parse_dotted_path()?.0
+                    p.expect(")")?
+                }
+                p.expect_semi()?
+                steps.push(JourneyStep { kind: move sk, target: move target, value: move val })
+            }
+            journeys.push(JourneyDecl { name: move jname, start_tab: move start_tab, world_name: move world_name, steps: move steps })
+        } else {
+            fail err(kw.span, "E_PARSE", "unexpected app declaration '${kw.text}'")
+        }
+    }
+    AppDecl {
+        name: move name, model_type: move model_tok, model_needs: move model_needs, appearance: move appearance,
+        swift_imports: move swift_imports, root_flow: move root_flow, root_flow_arg: move root_flow_arg,
+        root_flow_args: move root_flow_args,
+        tabs: move tabs, sheets: move sheets, provides: move provides, journeys: move journeys,
+    }
+}

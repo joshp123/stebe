@@ -1,0 +1,154 @@
+module ReminderListViews;
+import DesignSystem;
+import RemindersCopy;
+import SchemaAndWorld;
+import ReminderTaskRow;
+
+export component ReminderFlatList(
+    reminders: [Reminder],
+    store: RemindersStore,
+    accentColor: Color,
+    emptyTitle: LocalizedStringResource,
+    emptyIcon: String,
+    emptyMessage: LocalizedStringResource,
+    showListName: Bool,
+    onToggleFlag: effect(String),
+    onInspect: effect(Reminder),
+    onDelete: effect(String),
+) requires {
+    slot listContent;
+} {
+    slot listContent {
+        when(reminders.isEmpty) {
+            ContentUnavailableView {
+                Label(emptyTitle, icon: emptyIcon);
+            } description: {
+                Text(emptyMessage);
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity);
+        } else {
+            List {
+                ForEach(reminders) { item in
+                    ReminderTaskRow(
+                        reminder: item,
+                        listName: store.listName(for: item),
+                        dueText: store.formattedDueDate(item),
+                        tagsText: store.secondaryTags(for: item),
+                        isOverdue: store.isOverdue(item),
+                        showListName: showListName,
+                        accentColor: accentColor,
+                        onToggleComplete: store.toggleComplete,
+                        onInspect: onInspect,
+                    )
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive, action: onDelete(item.id)) {
+                                Label(RemindersCopy.deleteLabel, icon: icon.trash);
+                            }
+                            Button(action: onToggleFlag(item.id)) {
+                                when(item.isFlagged) {
+                                    Label(RemindersCopy.unflagLabel, icon: icon.unflag);
+                                } else {
+                                    Label(RemindersCopy.flagLabel, icon: icon.flagged);
+                                }
+                            }
+                            .tint(color.flaggedOrange);
+                        }
+                        .contextMenu {
+                            Button(action: onInspect(item)) { Label(RemindersCopy.detailsTitle, icon: icon.info); }
+                            Button(action: onToggleFlag(item.id)) {
+                                when(item.isFlagged) {
+                                    Label(RemindersCopy.unflagLabel, icon: icon.unflag);
+                                } else {
+                                    Label(RemindersCopy.flagLabel, icon: icon.flagged);
+                                }
+                            }
+                            Button(role: .destructive, action: onDelete(item.id)) {
+                                Label(RemindersCopy.deleteLabel, icon: icon.trash);
+                            }
+                        }
+                }
+            }
+            .listStyle(.plain);
+        }
+    }
+}
+
+export component ReminderListSection(
+    list: ReminderList,
+    reminders: [Reminder],
+    store: RemindersStore,
+    onToggleFlag: effect(String),
+    onInspect: effect(Reminder),
+    onDelete: effect(String),
+) requires {
+    slot sectionRows;
+} {
+    Section {
+        slot sectionRows {
+            ForEach(reminders) { item in
+                ReminderTaskRow(
+                    reminder: item,
+                    listName: list.displayName,
+                    dueText: store.formattedDueDate(item),
+                    tagsText: store.secondaryTags(for: item),
+                    isOverdue: store.isOverdue(item),
+                    showListName: false,
+                    accentColor: list.color.paletteFill,
+                    onToggleComplete: store.toggleComplete,
+                    onInspect: onInspect,
+                )
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive, action: onDelete(item.id)) {
+                            Label(RemindersCopy.deleteLabel, icon: icon.trash);
+                        }
+                        Button(action: onToggleFlag(item.id)) {
+                            when(item.isFlagged) {
+                                Label(RemindersCopy.unflagLabel, icon: icon.unflag);
+                            } else {
+                                Label(RemindersCopy.flagLabel, icon: icon.flagged);
+                            }
+                        }
+                        .tint(color.flaggedOrange);
+                    }
+            }
+        }
+    } header: {
+        Text(list.displayName)
+            .role(groupSectionHeading)
+            .foregroundStyle(list.color.paletteFill);
+    }
+}
+
+export component ReminderGroupedList(
+    activeLists: [ReminderList],
+    store: RemindersStore,
+    onInspect: effect(Reminder),
+    onDelete: effect(String),
+) requires {
+    slot groupedContent;
+} {
+    slot groupedContent {
+        when(activeLists.isEmpty) {
+            ContentUnavailableView {
+                Label(RemindersCopy.emptyAllTitle, icon: icon.allTray);
+            } description: {
+                Text(RemindersCopy.emptyAllBody);
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity);
+        } else {
+            List {
+                ForEach(activeLists) { list in
+                    ReminderListSection(
+                        list: list,
+                        reminders: store.reminders(in: list.id),
+                        store: store,
+                        onToggleFlag: store.toggleFlag,
+                        onInspect: onInspect,
+                        onDelete: onDelete,
+                    );
+                }
+            }
+            .listStyle(.plain);
+        }
+    }
+}

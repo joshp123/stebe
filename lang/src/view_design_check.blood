@@ -1,0 +1,207 @@
+namespace stebe
+
+pub struct TokenCheckEnv {
+    colors: Set<str>,
+    spaces: Map<str, u64>,
+    radii: Map<str, u64>,
+    hit_targets: Map<str, u64>,
+    icons: Set<str>,
+    // "CopyBlock" -> Set<entryKey>
+    copy_keys: Map<str, Set<str>>,
+}
+
+pub fn check_declared_slots(node: ViewNode, allowed: Set<str>, owner: str) fails { Problem } {
+    if node.kind == "slot" && !allowed.contains(node.slot_name) {
+        fail err(node.name.span, "E_UNKNOWN_SLOT",
+            "undeclared slot '${node.slot_name}' in '$owner'; add 'slot ${node.slot_name}' to its requires block")
+    }
+    for md in node.mods {
+        for mc in md.children { check_declared_slots(mc, allowed, owner)? }
+    }
+    for ch in node.children { check_declared_slots(ch, allowed, owner)? }
+    for ec in node.else_children { check_declared_slots(ec, allowed, owner)? }
+    for cl in node.extra_closures {
+        for ch in cl.children { check_declared_slots(ch, allowed, owner)? }
+    }
+}
+
+priv fn check_token_ref(expr: str, at: SourceSpan, env: TokenCheckEnv) fails { Problem } {
+    if expr.starts_with("color.") {
+        let k = expr[6..expr.len()]
+        if !env.colors.contains(k) {
+            fail err(at, "E_UNKNOWN_TOKEN", "unknown colour token '$expr'")
+        }
+    } else if expr.starts_with("space.") {
+        let k = expr[6..expr.len()]
+        if !env.spaces.contains(k) {
+            fail err(at, "E_UNKNOWN_TOKEN", "unknown space token '$expr'")
+        }
+    } else if expr.starts_with("radius.") {
+        let k = expr[7..expr.len()]
+        if !env.radii.contains(k) {
+            fail err(at, "E_UNKNOWN_TOKEN", "unknown radius token '$expr'")
+        }
+    } else if expr.starts_with("hitTarget.") {
+        let k = expr[10..expr.len()]
+        if !env.hit_targets.contains(k) {
+            fail err(at, "E_UNKNOWN_TOKEN", "unknown hitTarget token '$expr'")
+        }
+    } else if expr.starts_with("icon.") {
+        let k = expr[5..expr.len()]
+        if !env.icons.contains(k) {
+            fail err(at, "E_UNKNOWN_TOKEN", "unknown icon token '$expr'")
+        }
+    } else {
+        // Check compiled CopyBlock.key references!
+        let dot = find_dot(expr)
+        if dot > 0 && dot + 1 < expr.len() {
+            let head = expr[0..dot]
+            let tail = expr[dot + 1..expr.len()]
+            if env.copy_keys.lookup(head) is .Some(keys) {
+                if !keys.contains(tail) {
+                    fail err(at, "E_UNKNOWN_COPY_KEY", "unknown copy key '$tail' in copy block '$head'")
+                }
+            }
+        }
+    }
+}
+
+priv fn find_dot(s: str) -> u64 {
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == 46 { return i }
+        i += 1
+    }
+    0
+}
+
+pub fn check_view_design(node: ViewNode, m: StebeModule, idx: SymbolIndex, env: TokenCheckEnv) fails { Problem } {
+    check_view_design_ctx(node, m, idx, env, false)?
+}
+
+priv fn check_view_design_ctx(node: ViewNode, m: StebeModule, idx: SymbolIndex, env: TokenCheckEnv, in_toolbar: bool) fails { Problem } {
+    let child_tb = in_toolbar || node.name.text == "ToolbarItem" || node.name.text == "ToolbarItemGroup"
+    if node.kind == "peerChoices" {
+        let resolved = resolve_visible_symbol(idx, m, node.peer_role.text, "role", node.peer_role.span)?
+        if resolved.is_none() {
+            fail err(node.peer_role.span, "E_ROLE", "peerChoices references unknown role '${node.peer_role.text}'")
+        }
+    }
+
+    for a in node.args {
+        if a.is_string_lit && !a.is_raw {
+            fail err(a.span, "E_RAW_COPY",
+                "raw string literal ${a.expr} in '${node.name.text}'; put copy in a typed copy block or mark raw(...)")
+        }
+        if a.is_hex_lit && !a.is_raw {
+            fail err(a.span, "E_RAW_COLOR",
+                "raw hex colour ${a.expr} in '${node.name.text}'; declare a colour token instead")
+        }
+        if a.is_number_lit && !a.is_raw && (a.label == "spacing" || a.label == "cornerRadius") {
+            fail err(a.span, "E_RAW_SPACING",
+                "magic number ${a.expr} for '${a.label}'; use a named space/radius token or raw(...)")
+        }
+        if !a.is_raw && !a.is_action {
+            check_token_ref(a.expr, a.span, env)?
+        }
+    }
+
+    // Order-independent scan: count `.role(...)` before validating `.font(...)`.
+    let role_count = 0u64
+    for md in node.mods {
+        if md.name.text == "role" {
+            role_count += 1
+            if role_count > 1 {
+                fail err(md.name.span, "E_DUP_ROLE", "a view can declare at most one visual .role(...)")
+            }
+            if in_toolbar && node.name.text == "Button" {
+                fail err(md.name.span, "E_TOOLBAR_ROLE",
+                    "do not attach .role(...) to a toolbar Button; let native iOS Liquid Glass style toolbar items")
+            }
+            if md.args.len() != 1 {
+                fail err(md.name.span, "E_ROLE", ".role(...) expects exactly one visual role name")
+            }
+            let rname = md.args[0].expr
+            let resolved = resolve_visible_symbol(idx, m, rname, "role", md.args[0].span)?
+            if resolved.is_none() {
+                fail err(md.args[0].span, "E_ROLE", "unknown visual role '$rname'")
+            }
+        }
+    }
+    let has_role = role_count > 0
+
+    for md in node.mods {
+        if md.name.text == "font" {
+            if has_role {
+                fail err(md.name.span, "E_HIERARCHY_OVERRIDE",
+                    "cannot override .font(...) on a view that already declares a visual role")
+            }
+            for a in md.args {
+                if !a.is_raw {
+                    fail err(a.span, "E_RAW_FONT", "use a typed visual .role(...) instead of raw .font(${a.expr})")
+                }
+            }
+        }
+        if md.name.text == "padding" || md.name.text == "cornerRadius" {
+            for a in md.args {
+                if a.is_number_lit && !a.is_raw {
+                    fail err(a.span, "E_RAW_SPACING",
+                        "magic number '${a.expr}' in .${md.name.text}(...); use a named space/radius token or raw(...)")
+                }
+            }
+        }
+        if md.name.text == "frame" {
+            for a in md.args {
+                if (a.label == "width" || a.label == "height" || a.label == "minWidth" || a.label == "minHeight") && a.is_number_lit && !a.is_raw {
+                    let parsed = try { std.num.parse_u64(a.expr)? } catch {
+                        std.Malformed { .. } => fail err(a.span, "E_FRAME_NUMBER", "invalid numeric frame value '${a.expr}'"),
+                        std.Overflow { .. } => fail err(a.span, "E_FRAME_NUMBER", "frame value '${a.expr}' overflows u64"),
+                    }
+                    if node.name.text == "Button" && parsed < 44 {
+                        fail err(a.span, "E_HIT_TARGET", "Button .frame(${a.label}: $parsed) is below the 44pt touch target floor")
+                    }
+                }
+            }
+        }
+        for a in md.args {
+            if a.is_hex_lit && !a.is_raw {
+                fail err(a.span, "E_RAW_COLOR", "raw hex colour ${a.expr} in .${md.name.text}(...); use a named colour token")
+            }
+            if a.is_string_lit && !a.is_raw {
+                fail err(a.span, "E_RAW_COPY", "raw string literal ${a.expr} in .${md.name.text}(...); use typed copy")
+            }
+            if !a.is_raw && md.name.text != "role" {
+                check_token_ref(a.expr, a.span, env)?
+            }
+        }
+        if md.name.text == "concentricBorder" {
+            if md.args.len() != 3 {
+                fail err(md.name.span, "E_CONCENTRIC_RADIUS", ".concentricBorder expects (color, outer: radius, inset: space)")
+            }
+            let rkey = if md.args[1].expr.starts_with("radius.") { md.args[1].expr[7..md.args[1].expr.len()] } else { md.args[1].expr }
+            let skey = if md.args[2].expr.starts_with("space.") { md.args[2].expr[6..md.args[2].expr.len()] } else { md.args[2].expr }
+            if env.radii.lookup(rkey) is .Some(rv) {
+                if env.spaces.lookup(skey) is .Some(sv) {
+                    if sv >= rv {
+                        fail err(md.name.span, "E_CONCENTRIC_RADIUS",
+                            "concentricBorder inset ($sv) must be strictly smaller than outer radius ($rv)")
+                    }
+                }
+            }
+        }
+        let mod_tb = child_tb || md.name.text == "toolbar"
+        for mc in md.children {
+            check_view_design_ctx(mc, m, idx, env, mod_tb)?
+        }
+    }
+
+    for ch in node.children {
+        check_view_design_ctx(ch, m, idx, env, child_tb)?
+    }
+    for ec in node.else_children {
+        check_view_design_ctx(ec, m, idx, env, child_tb)?
+    }
+    for cl in node.extra_closures {
+        for ch in cl.children { check_view_design_ctx(ch, m, idx, env, child_tb)? }
+    }
+}

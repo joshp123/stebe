@@ -1,0 +1,36 @@
+# Protobuf Text Format sample for syncups.v1.SyncUpsCatalog
+sync_ups {
+  id: "design"
+  title: "Design"
+  duration_minutes: 1
+  theme: SYNC_UP_THEME_APP_ORANGE
+  attendees { id: "a1" name: "Blob" }
+  attendees { id: "a2" name: "Blob Jr" }
+  attendees { id: "a3" name: "Blob Sr" }
+  attendees { id: "a4" name: "Blob Esq" }
+  attendees { id: "a5" name: "Blob III" }
+  attendees { id: "a6" name: "Blob I" }
+  meetings {
+    id: "m1"
+    date_iso: "2026-12-17T10:00:00Z"
+    transcript: "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua."
+  }
+}
+
+sync_ups {
+  id: "eng"
+  title: "Engineering"
+  duration_minutes: 10
+  theme: SYNC_UP_THEME_PERIWINKLE
+  attendees { id: "e1" name: "Blob" }
+  attendees { id: "e2" name: "Blob Jr" }
+}
+
+sync_ups {
+  id: "prod"
+  title: "Product"
+  duration_minutes: 30
+  theme: SYNC_UP_THEME_POPPY
+  attendees { id: "p1" name: "Blob Sr" }
+  attendees { id: "p2" name: "Blob Jr" }
+}

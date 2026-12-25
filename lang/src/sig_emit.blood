@@ -1,0 +1,161 @@
+namespace stebe
+
+// Emits a flat, greppable 1-line-per-symbol index (`app.sig` and `stebe-lang sig`)
+// covering tokens, palettes, roles, copy keys, protos, samples, services, components,
+// sheets, flows, states, routes, actions, requests, alerts, and apps.
+
+priv fn fmt_params(params: Vec<ParamDecl>) -> str {
+    let parts = Vec.new<str>()
+    for p in params {
+        if p.is_binding { parts.push("${p.name.text}: binding(${p.ty})") }
+        else if p.is_effect {
+            if p.effect_arg_ty.is_empty() { parts.push("${p.name.text}: effect()") }
+            else { parts.push("${p.name.text}: effect(${p.effect_arg_ty})") }
+        } else {
+            parts.push("${p.name.text}: ${p.ty}")
+        }
+    }
+    std.text.join(parts, ", ")
+}
+
+pub fn format_app_sig(modules: Vec<StebeModule>) -> str {
+    let lines = Vec.new<str>()
+    for m in modules {
+        let mn = m.name.text
+        let fp = m.file_path
+
+        for td in m.tokens_decls {
+            for c in td.colors {
+                if !c.system_name.is_empty() {
+                    lines.push("token $mn.color.${c.name.text} ${c.system_name} @ $fp:${c.name.span.line}")
+                } else {
+                    lines.push("token $mn.color.${c.name.text} ${c.light_hex.text} ${c.dark_hex.text} @ $fp:${c.name.span.line}")
+                }
+            }
+            for t in td.types {
+                let sz = if !t.text_style.is_empty() { ".${t.text_style}" } else { "${t.point_size}pt" }
+                lines.push("token $mn.type.${t.name.text} $sz ${t.weight.text} rank=${t.rank} @ $fp:${t.name.span.line}")
+            }
+            for s in td.spaces {
+                lines.push("token $mn.space.${s.name.text} ${s.value} @ $fp:${s.name.span.line}")
+            }
+            for r in td.radii {
+                lines.push("token $mn.radius.${r.name.text} ${r.value} @ $fp:${r.name.span.line}")
+            }
+            for h in td.hit_targets {
+                lines.push("token $mn.hitTarget.${h.name.text} ${h.value} @ $fp:${h.name.span.line}")
+            }
+            for ic in td.icons {
+                lines.push("token $mn.icon.${ic.name.text} \"${ic.symbol.text}\" @ $fp:${ic.name.span.line}")
+            }
+        }
+
+        for pal in m.palettes {
+            let cs = Vec.new<str>()
+            for c in pal.cases { cs.push(c.name.text.clone()) }
+            lines.push("palette $mn.${pal.name.text} for ${pal.enum_name.text} cases=[${std.text.join(cs, ",")}] @ $fp:${pal.name.span.line}")
+        }
+
+        for r in m.roles {
+            let extra = "type=${r.type_token.text}"
+            if r.color_token is .Some(ct) { extra.push(" color=${ct.text}") }
+            if r.fill_token is .Some(ft) { extra.push(" fill=${ft.text}") }
+            if r.min_hit_token is .Some(ht) { extra.push(" minHit=${ht.text}") }
+            lines.push("role $mn.${r.name.text} $extra @ $fp:${r.name.span.line}")
+        }
+
+        for cp in m.copies {
+            for e in cp.entries {
+                lines.push("copy $mn.${cp.name.text}.${e.key.text} \"${e.text.text}\" @ $fp:${e.key.span.line}")
+            }
+        }
+
+        for pf in m.proto_files {
+            for en in pf.enums {
+                lines.push("proto_enum $mn.$en package=${pf.package_name} @ ${pf.rel_path}:1")
+            }
+            for msg in pf.messages {
+                lines.push("proto $mn.${msg.name} fields=[${std.text.join(msg.fields, ",")}] @ ${pf.rel_path}:1")
+            }
+        }
+
+        for si in m.sample_imports {
+            lines.push("sample $mn.${si.name.text} : ${si.message_name.text} from \"${si.rel_path.text}\" @ $fp:${si.name.span.line}")
+        }
+
+        for svc in m.services {
+            let mparts = Vec.new<str>()
+            for sm in svc.methods {
+                let ps = Vec.new<str>()
+                for p in sm.params { ps.push("${p.name.text}: ${p.ty}") }
+                let eff = ""
+                if sm.is_async { eff.push(" async") }
+                if sm.is_throws { eff.push(" throws") }
+                mparts.push("${sm.name.text}(${std.text.join(ps, ", ")})$eff -> ${sm.return_ty}")
+            }
+            lines.push("service $mn.${svc.name.text} { ${std.text.join(mparts, "; ")} } @ $fp:${svc.name.span.line}")
+        }
+
+        for c in m.components {
+            let kind = if c.is_sheet { "sheet" } else { "component" }
+            let slots = Vec.new<str>()
+            for s in c.required_slots { slots.push(s.text.clone()) }
+            let slot_str = if slots.is_empty() { "" } else { " slots=[${std.text.join(slots, ",")}]" }
+            lines.push("$kind $mn.${c.name.text}(${fmt_params(c.params)})$slot_str @ $fp:${c.name.span.line}")
+        }
+
+        for f in m.flows {
+            let nav = if f.use_nav_stack { " navigation=stack" } else { "" }
+            lines.push("flow $mn.${f.name.text}(${fmt_params(f.params)})$nav @ $fp:${f.name.span.line}")
+            let fq = "$mn.${f.name.text}"
+            for s in f.states {
+                let skind = if s.is_route { "route" } else { "state" }
+                let param = if s.param_ty.is_empty() { "" } else { "(${s.param_name}: ${s.param_ty})" }
+                lines.push("$skind $fq.${s.name.text}$param @ $fp:${s.name.span.line}")
+            }
+            for act in f.actions {
+                let akind = if act.is_event { "event" } else { "action" }
+                let param = if act.param_ty.is_empty() { "" } else { "(${act.param_name}: ${act.param_ty})" }
+                let fr = Vec.new<str>()
+                for fs in act.from_states { fr.push(fs.text.clone()) }
+                let tgt = if act.present_sheet is .Some(sh) { "sheet ${sh.text}" }
+                    else if act.present_alert is .Some(al) { "alert ${al.text}" }
+                    else if !act.nav_op.is_empty() {
+                        if act.target_state.text.is_empty() { act.nav_op.clone() } else { "${act.nav_op} ${act.target_state.text}" }
+                    } else { "become ${act.target_state.text}" }
+                lines.push("$akind $fq.${act.name.text}$param from=[${std.text.join(fr, ",")}] -> $tgt @ $fp:${act.name.span.line}")
+            }
+            for req in f.requests {
+                let param = if req.param_ty.is_empty() { "" } else { "(${req.param_name}: ${req.param_ty})" }
+                let fr = Vec.new<str>()
+                for fs in req.from_states { fr.push(fs.text.clone()) }
+                let fc = Vec.new<str>()
+                for ftok in req.fails_cases { fc.push(ftok.text.clone()) }
+                let fails_s = if fc.is_empty() { "" } else { " fails={${std.text.join(fc, ",")}}" }
+                let arms = Vec.new<str>()
+                for arm in req.arms { arms.push(".${arm.case_name.text}=>${arm.target_state.text}") }
+                lines.push("request $fq.${req.name.text}$param from=[${std.text.join(fr, ",")}] -> ${req.pending_state.text}$fails_s arms=[${std.text.join(arms, ",")}] @ $fp:${req.name.span.line}")
+            }
+            for al in f.alerts {
+                let alkind = if al.is_dialog { "dialog" } else { "alert" }
+                let param = if al.param_ty.is_empty() { "" } else { "(${al.param_name}: ${al.param_ty})" }
+                lines.push("$alkind $fq.${al.name.text}$param @ $fp:${al.name.span.line}")
+            }
+        }
+
+        for a in m.apps {
+            let needs_s = ""
+            if !a.model_needs.is_empty() {
+                let ns = Vec.new<str>()
+                for nd in a.model_needs { ns.push(nd.text.clone()) }
+                needs_s = " needs={${std.text.join(ns, ",")}}"
+            }
+            let envs = Vec.new<str>()
+            for pb in a.provides { envs.push(pb.env_name.text.clone()) }
+            let prov_s = if envs.is_empty() { "" } else { " provides=[${std.text.join(envs, ",")}]" }
+            lines.push("app $mn.${a.name.text} model=${a.model_type.text}$needs_s$prov_s @ $fp:${a.name.span.line}")
+        }
+    }
+    if lines.is_empty() { return "" }
+    "${std.text.join(lines, "\n")}\n"
+}

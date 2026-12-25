@@ -1,0 +1,62 @@
+module SyncUpFormSheet;
+import DesignSystem;
+import CopyDeck;
+import SchemaAndWorld;
+import SyncUpFormControls;
+
+export sheet SyncUpFormSheet(
+    draft: SyncUp,
+    isNew: Bool,
+    onSave: effect(SyncUp),
+) requires {
+    slot infoFields;
+    slot attendeesFields;
+    slot toolbarActions;
+} {
+    local edited: SyncUp = draft;
+
+    NavigationStack {
+        Form {
+            Section(SyncCopy.sectionInfo) {
+                slot infoFields {
+                    TextField(SyncCopy.titlePlaceholder, text: $edited.title);
+                    SyncUpLengthSlider(
+                        minutes: $edited.durationMinutes,
+                        duration: edited.duration,
+                        label: SyncCopy.lengthLabel,
+                    );
+                    SyncUpThemePicker(theme: $edited.theme, label: SyncCopy.themeLabel);
+                }
+            }
+            Section(SyncCopy.sectionPeople) {
+                slot attendeesFields {
+                    SyncUpAttendeesEditor(
+                        syncUp: $edited,
+                        namePlaceholder: SyncCopy.namePlaceholder,
+                        addLabel: SyncCopy.newAttendee,
+                    );
+                }
+            }
+        }
+        .navigationTitle(edited.sheetTitle(isNew: isNew, newTitle: SyncCopy.newSyncUpTitle))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            slot toolbarActions {
+                ToolbarItem(placement: .cancellationAction) {
+                    when(isNew) {
+                        Button(SyncCopy.dismissLabel, action: dismiss);
+                    } else {
+                        Button(SyncCopy.cancelLabel, action: dismiss);
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    when(isNew) {
+                        Button(SyncCopy.addLabel, action: onSave(edited), dismiss);
+                    } else {
+                        Button(SyncCopy.doneLabel, action: onSave(edited), dismiss);
+                    }
+                }
+            }
+        }
+    }
+}

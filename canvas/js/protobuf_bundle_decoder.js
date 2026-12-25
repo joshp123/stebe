@@ -672,22 +672,91 @@ export function decodeSampleDataScenarioManifest(arrayBuffer) {
   return out;
 }
 
-export async function fetchCompiledProtobufBundle() {
-  const bust = Date.now();
-  const [graphRes, scenRes] = await Promise.all([
-    fetch(`/artifacts/application_screen_graph.pb?t=${bust}`, { cache: "no-store" }),
-    fetch(`/artifacts/sample_data_scenarios.pb?t=${bust}`, { cache: "no-store" }),
-  ]);
-  if (!graphRes.ok) {
-    throw new Error(`Failed to fetch application_screen_graph.pb (${graphRes.status})`);
+function isHtmlFallbackResponse(res) {
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  return ct.includes("text/html");
+}
+
+export async function discoverDemoAppsManifest() {
+  try {
+    const res = await fetch("./apps.json", { cache: "no-cache" });
+    if (!res.ok || isHtmlFallbackResponse(res)) return null;
+    const data = await res.json();
+    if (!data || !Array.isArray(data.apps) || data.apps.length === 0) return null;
+    return data;
+  } catch {
+    return null;
   }
-  const graphBuf = await graphRes.arrayBuffer();
-  const graph = decodeApplicationScreenGraph(graphBuf);
+}
+
+export function normalizeBasePath(basePath) {
+  if (!basePath) return "./artifacts";
+  return String(basePath).replace(/\/+$/, "");
+}
+
+function normalizeJsonGraph(raw) {
+  return {
+    schemaVersion: raw.schemaVersion || 0,
+    appIdentifier: raw.appIdentifier || "",
+    appDisplayName: raw.appDisplayName || "",
+    buildId: raw.buildId || "static",
+    sourceTreeHash: raw.sourceTreeHash || "",
+    builtAtUnixMs: raw.builtAtUnixMs || 0,
+    renderBackend: raw.renderBackend || "",
+    overallCoverageStatus: raw.overallCoverageStatus || COVERAGE_STATUS_NAMES[0],
+    allScreensContactSheetPath: raw.allScreensContactSheetPath || "",
+    deviceProfiles: raw.deviceProfiles || [],
+    dynamicTypePresets: raw.dynamicTypePresets || [],
+    regions: raw.regions || [],
+    screenSites: raw.screenSites || [],
+    transitionEdges: raw.transitionEdges || [],
+    namedFlows: raw.namedFlows || [],
+    reusableComponents: raw.reusableComponents || [],
+    copySymbols: raw.copySymbols || [],
+    designTokens: raw.designTokens || [],
+    availableScenarioIds: raw.availableScenarioIds || [],
+    renderedFragments: raw.renderedFragments || [],
+    unverifiedSites: raw.unverifiedSites || [],
+    lockedAppearance: raw.lockedAppearance || "",
+    totalViewBranchCount: raw.totalViewBranchCount || 0,
+    executedViewBranchCount: raw.executedViewBranchCount || 0,
+    viewBranches: raw.viewBranches || [],
+  };
+}
+
+export async function fetchCompiledProtobufBundle(basePath = "/artifacts", isStaticMode = false) {
+  const root = normalizeBasePath(basePath);
+  const query = isStaticMode ? "" : `?t=${Date.now()}`;
+  const fetchOpts = isStaticMode ? { cache: "default" } : { cache: "no-store" };
+
+  let graph = null;
+  const pbRes = await fetch(`${root}/application_screen_graph.pb${query}`, fetchOpts).catch(() => null);
+  if (pbRes && pbRes.ok && !isHtmlFallbackResponse(pbRes)) {
+    const graphBuf = await pbRes.arrayBuffer();
+    graph = decodeApplicationScreenGraph(graphBuf);
+  } else {
+    const jsonRes = await fetch(`${root}/application_screen_graph.json${query}`, fetchOpts);
+    if (!jsonRes.ok || isHtmlFallbackResponse(jsonRes)) {
+      throw new Error(`Failed to fetch application screen graph from ${root} (${jsonRes.status})`);
+    }
+    graph = normalizeJsonGraph(await jsonRes.json());
+  }
 
   let scenarios = { schemaVersion: 2, defaultScenarioId: "default", scenarios: [] };
-  if (scenRes.ok) {
-    const scenBuf = await scenRes.arrayBuffer();
+  const scenPbRes = await fetch(`${root}/sample_data_scenarios.pb${query}`, fetchOpts).catch(() => null);
+  if (scenPbRes && scenPbRes.ok && !isHtmlFallbackResponse(scenPbRes)) {
+    const scenBuf = await scenPbRes.arrayBuffer();
     scenarios = decodeSampleDataScenarioManifest(scenBuf);
+  } else {
+    const scenJsonRes = await fetch(`${root}/sample_data_scenarios.json${query}`, fetchOpts).catch(() => null);
+    if (scenJsonRes && scenJsonRes.ok && !isHtmlFallbackResponse(scenJsonRes)) {
+      const parsed = await scenJsonRes.json();
+      scenarios = {
+        schemaVersion: parsed.schemaVersion || 2,
+        defaultScenarioId: parsed.defaultScenarioId || parsed.scenarios?.[0]?.scenarioId || "default",
+        scenarios: parsed.scenarios || [],
+      };
+    }
   }
   return { graph, scenarios };
 }

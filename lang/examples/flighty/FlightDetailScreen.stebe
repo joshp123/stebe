@@ -1,0 +1,163 @@
+module FlightDetailScreen;
+import DesignSystem;
+import FlightyRoles;
+import SchemaAndWorld;
+import FlightyCopy;
+import FlightHeroCard;
+
+export component FlightDetailContent(flight: FlightRecord, onRequestDelete: effect(String)) requires {
+    slot routeCard;
+    slot telemetryCard;
+    slot delayForecastCard;
+    slot inboundPlaneCard;
+    slot aircraftCard;
+    slot deleteAction;
+} {
+    ScrollView {
+        VStack(alignment: .leading, spacing: space.standard) {
+            slot routeCard {
+                VStack(alignment: .leading, spacing: space.standard) {
+                    HStack(spacing: space.tight) {
+                        VStack(alignment: .leading, spacing: space.xxs) {
+                            Text(flight.airline).role(rowSubtitleSingle);
+                            Text(flight.dateLabel).role(telemetryValue);
+                        }
+                        Spacer();
+                        FlightStatusPill(flight: flight);
+                    }
+                    HStack(alignment: .top, spacing: space.gutter) {
+                        VStack(alignment: .leading, spacing: space.xxs) {
+                            Text(flight.originCode).role(airportCodeLeading);
+                            Text(flight.originCity).role(rowSubtitleSingle);
+                        }
+                        Spacer();
+                        Icon(icon.plane)
+                            .role(blueIconAccent)
+                            .padding(.top, space.tight);
+                        Spacer();
+                        VStack(alignment: .trailing, spacing: space.xxs) {
+                            Text(flight.destCode).role(airportCodeTrailing);
+                            Text(flight.destCity).role(rowSubtitleTrailing);
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: space.xs) {
+                        when(flight.isDelayedStatus) {
+                            ProgressView(value: flight.progress).tint(color.statusAmber);
+                        } else {
+                            ProgressView(value: flight.progress).tint(color.statusGreen);
+                        }
+                        HStack(spacing: space.tight) {
+                            Text(flight.countdownLabel).role(telemetryLabel);
+                            Spacer();
+                            Text(flight.distanceFormatted).role(telemetryLabel);
+                        }
+                    }
+                }
+                .padding(space.standard)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius.card, style: .continuous)
+                        .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                }
+            }
+            slot telemetryCard {
+                HStack(spacing: space.tight) {
+                    VStack(alignment: .leading, spacing: space.xs) {
+                        Text(FlightsCopy.labelDep).role(telemetryLabel);
+                        Text(flight.depTimeDisplay).role(telemetryValue);
+                        Text(flight.depGateSummary).role(rowSubtitleSingle);
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading);
+                    VStack(alignment: .leading, spacing: space.xs) {
+                        Text(FlightsCopy.labelArr).role(telemetryLabel);
+                        Text(flight.arrTimeDisplay).role(telemetryValue);
+                        Text(flight.arrGateSummary).role(rowSubtitleSingle);
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading);
+                    VStack(alignment: .leading, spacing: space.xs) {
+                        Text(FlightsCopy.labelSeat).role(telemetryLabel);
+                        Text(flight.seat).role(telemetryValue);
+                        Text(flight.baggageBelt).role(rowSubtitleSingle);
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading);
+                }
+                .padding(space.standard)
+                .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
+                        .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                }
+            }
+            slot delayForecastCard {
+                VStack(alignment: .leading, spacing: space.tight) {
+                    HStack(spacing: space.tight) {
+                        Text(FlightsCopy.delayForecastHeading).role(sectionHeading);
+                        Spacer();
+                        Text(AlertsCopy.proBadge).role(proBadge);
+                    }
+                    when(flight.isDelayedStatus) {
+                        Text(flight.onTimeForecastText).role(telemetryValueAmber);
+                        ProgressView(value: flight.onTimeFraction).tint(color.statusAmber);
+                    } else {
+                        Text(flight.onTimeForecastText).role(telemetryValueGreen);
+                        ProgressView(value: flight.onTimeFraction).tint(color.statusGreen);
+                    }
+                    Text(flight.delayReason).role(rowSubtitle);
+                }
+                .padding(space.standard)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
+                        .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                }
+            }
+            slot inboundPlaneCard {
+                VStack(alignment: .leading, spacing: space.tight) {
+                    HStack(spacing: space.tight) {
+                        Icon(icon.radar).role(greenIconAccent);
+                        Text(FlightsCopy.whereIsMyPlane).role(sectionHeading);
+                        Spacer();
+                    }
+                    Text(flight.inboundRoute).role(telemetryValue);
+                    Text(flight.inboundStatus).role(rowSubtitle);
+                }
+                .padding(space.standard)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
+                        .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                }
+            }
+            slot aircraftCard {
+                HStack(spacing: space.gutter) {
+                    VStack(alignment: .leading, spacing: space.xxs) {
+                        Text(FlightsCopy.aircraftHeading).role(telemetryLabel);
+                        Text(flight.aircraftModel).role(sectionHeading);
+                    }
+                    Spacer();
+                    VStack(alignment: .trailing, spacing: space.xxs) {
+                        Text(flight.aircraftRegistration).role(telemetryValueTrailing);
+                        Text(flight.aircraftAgeFormatted).role(rowSubtitleTrailing);
+                    }
+                }
+                .padding(space.standard)
+                .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
+                        .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+                }
+            }
+            slot deleteAction {
+                Button(FlightsCopy.deleteFlightButton, action: onRequestDelete(flight.id))
+                    .role(destructiveActionButton);
+            }
+        }
+        .padding(space.standard);
+    }
+    .background(color.ground)
+    .navigationTitle(flight.flightNumber)
+    .navigationBarTitleDisplayMode(.inline);
+}

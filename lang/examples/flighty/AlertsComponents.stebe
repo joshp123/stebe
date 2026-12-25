@@ -1,0 +1,149 @@
+module AlertsComponents;
+import DesignSystem;
+import FlightyRoles;
+import SchemaAndWorld;
+import FlightyCopy;
+
+export component AlertsProfileBar(
+    isAll: Bool,
+    onAll: effect(),
+    onCritical: effect(),
+) requires {
+    slot allButton;
+    slot criticalButton;
+} {
+    HStack(spacing: space.tight) {
+        slot allButton {
+            when(isAll) {
+                Button(AlertsCopy.profileAll, action: onAll).role(segmentButtonActive);
+            } else {
+                Button(AlertsCopy.profileAll, action: onAll).role(segmentButtonIdle);
+            }
+        }
+        slot criticalButton {
+            when(isAll) {
+                Button(AlertsCopy.profileCritical, action: onCritical).role(segmentButtonIdle);
+            } else {
+                Button(AlertsCopy.profileCritical, action: onCritical).role(segmentButtonActive);
+            }
+        }
+    }
+}
+
+export component AlertChannelRow(channel: AlertChannel, onToggle: effect(String)) requires {
+    slot rowContent;
+} {
+    slot rowContent {
+        Button(action: onToggle(channel.id)) {
+            HStack(spacing: space.gutter) {
+                VStack(alignment: .leading, spacing: space.xs) {
+                    HStack(spacing: space.tight) {
+                        Text(channel.title).role(rowTitle);
+                        when(channel.isPro) {
+                            Text(channel.badgeLabel)
+                                .role(proBadge)
+                                .fixedSize(horizontal: true, vertical: false);
+                        } else {
+                            Text(channel.badgeLabel)
+                                .role(infoBadge)
+                                .fixedSize(horizontal: true, vertical: false);
+                        }
+                    }
+                    Text(channel.subtitle).role(rowSubtitle);
+                }
+                Spacer();
+                when(channel.isEnabled) {
+                    ZStack(alignment: .trailing) {
+                        Capsule()
+                            .fill(color.statusGreen)
+                            .frame(width: 48, height: 28);
+                        Circle()
+                            .fill(color.ink)
+                            .frame(width: 24, height: 24)
+                            .padding(.trailing, space.xxs);
+                    }
+                } else {
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(color.elevated)
+                            .frame(width: 48, height: 28);
+                        Circle()
+                            .fill(color.muted)
+                            .frame(width: 24, height: 24)
+                            .padding(.leading, space.xxs);
+                    }
+                }
+            }
+            .padding(space.standard)
+            .frame(maxWidth: .infinity, minHeight: hitTarget.tap, alignment: .leading)
+            .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
+                    .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+            }
+        }
+        .buttonStyle(.plain);
+    }
+}
+
+export component CalendarSyncCard(
+    accountLabel: String,
+    statusSummary: String,
+    onSync: effect(),
+) requires {
+    slot syncSummary;
+    slot syncAction;
+} {
+    VStack(alignment: .leading, spacing: space.gutter) {
+        slot syncSummary {
+            HStack(spacing: space.tight) {
+                Icon(icon.calendar).role(blueIconAccent);
+                VStack(alignment: .leading, spacing: space.xxs) {
+                    Text(AlertsCopy.calendarHeading).role(sectionHeading);
+                    Text(accountLabel).role(rowSubtitleSingle);
+                }
+                Spacer();
+            }
+            Text(statusSummary).role(telemetryValueGreen);
+        }
+        slot syncAction {
+            Button(AlertsCopy.syncNowButton, action: onSync).role(primaryActionButton);
+        }
+    }
+    .padding(space.standard)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
+    .overlay {
+        RoundedRectangle(cornerRadius: radius.card, style: .continuous)
+            .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+    }
+}
+
+export component FlightyProBanner(onOpenPro: effect()) requires {
+    slot bannerBody;
+} {
+    slot bannerBody {
+        Button(action: onOpenPro) {
+            VStack(alignment: .leading, spacing: space.xs) {
+                HStack(spacing: space.tight) {
+                    Icon(icon.crown).role(goldIconAccent);
+                    Text(AlertsCopy.proBannerTitle).role(sectionHeading);
+                    Text(AlertsCopy.proBadge)
+                        .role(proBadge)
+                        .fixedSize(horizontal: true, vertical: false);
+                    Spacer();
+                    Icon(icon.chevron).role(rowSubtitleSingle);
+                }
+                Text(AlertsCopy.proBannerSubtitle).role(rowSubtitle);
+            }
+            .padding(space.standard)
+            .frame(maxWidth: .infinity, minHeight: hitTarget.tap, alignment: .leading)
+            .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: radius.card, style: .continuous)
+                    .strokeBorder(color.proGold, lineWidth: raw(1));
+            }
+        }
+        .buttonStyle(.plain);
+    }
+}

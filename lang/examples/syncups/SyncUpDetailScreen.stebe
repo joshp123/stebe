@@ -1,0 +1,50 @@
+module SyncUpDetailScreen;
+import DesignSystem;
+import CopyDeck;
+import SchemaAndWorld;
+
+export component SyncUpInfoRows(syncUp: SyncUp, onStartMeeting: effect(String)) requires {
+    slot startAction;
+    slot lengthRow;
+    slot themeRow;
+} {
+    Group {
+        slot startAction {
+            Button(action: onStartMeeting(syncUp.id)) {
+                Label(SyncCopy.startMeeting, icon: icon.timer).role(primaryLink);
+            }
+        }
+        slot lengthRow {
+            HStack(spacing: space.tight) {
+                Label(SyncCopy.lengthLabel, icon: icon.clock).role(rowLabel);
+                Spacer();
+                Text(syncUp.duration, format: .units()).role(rowSecondary);
+            }
+        }
+        slot themeRow {
+            HStack(spacing: space.tight) {
+                Label(SyncCopy.themeLabel, icon: icon.palette).role(rowLabel);
+                Spacer();
+                Text(syncUp.theme.paletteLabel)
+                    .role(cardMeta)
+                    .foregroundStyle(syncUp.theme.paletteInk)
+                    .padding(space.xs)
+                    .background {
+                        RoundedRectangle(cornerRadius: radius.badge, style: .continuous).fill(syncUp.theme.paletteFill);
+                    }
+            }
+        }
+    }
+}
+
+export component SyncUpMeetingRow(meeting: Meeting) requires {
+    slot meetingDate;
+} {
+    slot meetingDate {
+        HStack(spacing: space.tight) {
+            Icon(icon.calendar).role(rowLabel);
+            Text(meeting.date, style: .date).role(rowLabel);
+            Text(meeting.date, style: .time).role(rowSecondary);
+        }
+    }
+}

@@ -1,0 +1,79 @@
+module RemindersApp;
+import SchemaAndWorld;
+import NewReminderSheet;
+import ReminderInspectorSheet;
+import AddListSheet;
+import RemindersFlow;
+
+app AppleReminders {
+    model RemindersStore needs { Clock, Persistence };
+
+    root -> RemindersMainFlow(store: model, run_reloadReminders: model.reloadReminders);
+
+    sheet newReminder(draft: Reminder) -> NewReminderSheet;
+    sheet inspectReminder(draft: Reminder) -> ReminderInspectorSheet;
+    sheet addList(draft: ReminderList) -> AddListSheet;
+
+    provide live {
+        Clock.Live;
+        Persistence.File;
+    }
+
+    provide preview {
+        Clock.Fixed("2026-12-25T09:41:00Z");
+        Persistence.InMemory;
+    }
+
+    journey browseSmartLists using preview {
+        capture overviewScreen;
+        tap openToday;
+        capture todayScreen;
+        pop;
+        tap openScheduled;
+        capture scheduledScreen;
+        pop;
+        tap openAll;
+        capture allScreen;
+        pop;
+        tap openFlagged;
+        capture flaggedScreen;
+        pop;
+    }
+
+    journey customListAndCompose using preview {
+        tap openCustomList;
+        capture customListScreen;
+        tap openNewReminder;
+        capture newReminderSheet;
+        dismiss;
+        tap openInspector;
+        capture inspectorSheet;
+        dismiss;
+    }
+
+    journey addListAndClearCompleted using preview {
+        tap openAddList;
+        capture addListSheet;
+        dismiss;
+        tap openCompleted;
+        capture completedScreen;
+        tap requestClearCompleted;
+        capture clearCompletedDialog;
+        dismiss;
+    }
+
+    journey deleteReminderConfirmation using preview {
+        tap openToday;
+        tap requestDeleteReminder;
+        capture deleteReminderAlert;
+        dismiss;
+    }
+
+    journey loadErrorRecovery using preview {
+        tap reloadReminders;
+        reply reloadReminders(failed);
+        capture loadErrorScreen;
+        tap loadSampleData;
+        capture overviewRecovered;
+    }
+}

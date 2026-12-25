@@ -1,0 +1,178 @@
+module SyncUpsFlow;
+import DesignSystem;
+import CopyDeck;
+import SchemaAndWorld;
+import SyncUpCard;
+import SyncUpsListScreen;
+import SyncUpDetailScreen;
+import SyncUpFormSheet;
+import RecordMeetingScreen;
+import MeetingTranscriptScreen;
+
+export flow SyncUpsMainFlow(store: SyncUpsStore) navigation: stack {
+    state list;
+    state loadingSyncUps;
+    state listLoadError;
+    route detail(syncUpId: String) sample: store.sampleSyncUpId;
+    route transcript(meetingRef: SyncUpMeetingRef) sample: store.sampleMeetingRef;
+    route recording(syncUpId: String) sample: store.sampleSyncUpId;
+
+    alert deleteConfirm(syncUpId: String) sample: store.sampleSyncUpId {
+        title: SyncCopy.deleteAlertTitle;
+        message: SyncCopy.deleteAlertMessage;
+        button SyncCopy.yesLabel(destructive) -> emit store.deleteSyncUp(id: syncUpId), pop;
+        button SyncCopy.nevermindLabel(cancel) -> dismiss;
+    }
+    alert speechDenied {
+        title: SyncCopy.speechDeniedTitle;
+        message: SyncCopy.speechDeniedMessage;
+        button SyncCopy.continueNoRecord -> dismiss;
+        button SyncCopy.openSettings -> emit store.openSettings, dismiss;
+        button SyncCopy.cancelLabel(cancel) -> dismiss;
+    }
+    alert speechRestricted {
+        title: SyncCopy.speechRestrictedTitle;
+        message: SyncCopy.speechRestrictedMsg;
+        button SyncCopy.continueNoRecord -> dismiss;
+        button SyncCopy.cancelLabel(cancel) -> dismiss;
+    }
+    alert endMeeting(syncUpId: String) sample: store.sampleSyncUpId {
+        title: SyncCopy.endAlertTitle;
+        message: SyncCopy.endAlertMessage;
+        button SyncCopy.saveAndEnd -> emit store.saveMeeting(for: syncUpId), pop;
+        button SyncCopy.discardLabel(destructive) -> pop;
+        button SyncCopy.resumeLabel(cancel) -> dismiss;
+    }
+    alert endMeetingSaveOnly(syncUpId: String) sample: store.sampleSyncUpId {
+        title: SyncCopy.endAlertTitle;
+        message: SyncCopy.endAlertMessage;
+        button SyncCopy.saveAndEnd -> emit store.saveMeeting(for: syncUpId), pop;
+        button SyncCopy.resumeLabel(cancel) -> dismiss;
+    }
+    alert speechFailed {
+        title: SyncCopy.speechFailTitle;
+        message: SyncCopy.speechFailMessage;
+        button SyncCopy.continueMeeting(cancel) -> dismiss;
+        button SyncCopy.discardMeeting(destructive) -> pop;
+    }
+
+    request reloadSyncUps from list, listLoadError -> loadingSyncUps fails { failed } {
+        on .loaded -> become list;
+        on fail .failed -> become listLoadError;
+    }
+    action loadSampleData from list, listLoadError { emit store.loadSampleData, become list; }
+    action openDetail(syncUpId: String) from list { push detail(syncUpId); }
+    action openNewSyncUp from list, listLoadError {
+        present SyncUpFormSheet(draft: store.beginNewSyncUp(), isNew: true, onSave: store.createSyncUp);
+    }
+    action openEditSyncUp(syncUp: SyncUp) from list, detail sample: store.sampleSyncUp {
+        present SyncUpFormSheet(draft: store.prepareEditDraft(syncUp), isNew: false, onSave: store.updateSyncUp);
+    }
+    action openMeeting(meetingRef: SyncUpMeetingRef) from detail { push transcript(meetingRef); }
+    action requestDelete(syncUpId: String) from detail { present alert deleteConfirm(syncUpId); }
+    action startMeeting(syncUpId: String) from detail { push recording(syncUpId); }
+    event showSpeechDenied from detail { present alert speechDenied; }
+    event showSpeechRestricted from detail { present alert speechRestricted; }
+    action finishLastSpeaker(syncUpId: String) from recording { present alert endMeetingSaveOnly(syncUpId); }
+    action requestEndMeeting(syncUpId: String) from recording { present alert endMeeting(syncUpId); }
+    event reportSpeechFailure from recording { present alert speechFailed; }
+
+    view list {
+        when(store.hasLoadError) {
+            SyncUpsLoadErrorView(
+                errorMessage: store.loadErrorMessage,
+                onLoadSampleData: loadSampleData,
+                onAddSyncUp: openNewSyncUp,
+            );
+        } else {
+            List {
+                when(let saveErr = store.persistenceErrorMessage) {
+                    SyncUpsSaveErrorBanner(message: saveErr);
+                }
+                ForEach(store.syncUps) { item in
+                    NavigationLink(to: openDetail(item.id)) { SyncUpThemeCard(syncUp: item); }
+                    .listRowBackground(item.theme.paletteFill)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(action: openEditSyncUp(item)) { Label(SyncCopy.editLabel, icon: icon.edit); }
+                        .tint(color.editTint);
+                    }
+                    .contextMenu {
+                        Button(action: openEditSyncUp(item)) { Label(SyncCopy.editLabel, icon: icon.edit); }
+                    }
+                }
+            }
+            .navigationTitle(SyncCopy.listTitle)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(action: openNewSyncUp) { Icon(icon.add); }
+                }
+            }
+        }
+    }
+
+    view loadingSyncUps {
+        SyncUpsLoadingView();
+    }
+
+    view listLoadError {
+        SyncUpsLoadErrorView(
+            errorMessage: store.loadErrorMessage,
+            onLoadSampleData: loadSampleData,
+            onAddSyncUp: openNewSyncUp,
+        );
+    }
+
+    view detail {
+        when(let syncUp = store.syncUp(id: syncUpId)) {
+            List {
+                Section(SyncCopy.sectionInfo) {
+                    SyncUpInfoRows(syncUp: syncUp, onStartMeeting: startMeeting);
+                }
+                unless(syncUp.meetings.isEmpty) {
+                    Section(SyncCopy.sectionPast) {
+                        ForEach(syncUp.meetings) { meeting in
+                            NavigationLink(to: openMeeting(store.meetingRef(syncUpId: syncUp.id, meetingId: meeting.id))) {
+                                SyncUpMeetingRow(meeting: meeting);
+                            }
+                        }
+                    }
+                }
+                Section(SyncCopy.sectionPeople) {
+                    ForEach(syncUp.attendees) { person in
+                        Label(person.name, icon: icon.person).role(rowLabel);
+                    }
+                }
+                Section {
+                    Button(SyncCopy.deleteLabel, role: .destructive, action: requestDelete(syncUp.id))
+                        .frame(maxWidth: .infinity);
+                }
+            }
+            .navigationTitle(syncUp.displayTitle)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(SyncCopy.editLabel, action: openEditSyncUp(syncUp));
+                }
+            }
+        }
+    }
+
+    view transcript {
+        when(let syncUp = store.syncUp(id: meetingRef.syncUpId)) {
+            when(let meeting = store.meeting(for: meetingRef)) {
+                MeetingTranscriptView(meeting: meeting, syncUp: syncUp);
+            }
+        }
+    }
+
+    view recording {
+        when(let syncUp = store.syncUp(id: syncUpId)) {
+            RecordMeetingView(
+                syncUp: syncUp,
+                store: store,
+                onEndMeeting: requestEndMeeting,
+                onNextSpeaker: store.nextSpeaker,
+                onFinishLastSpeaker: finishLastSpeaker,
+            );
+        }
+    }
+}

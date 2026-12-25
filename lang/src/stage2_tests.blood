@@ -1,0 +1,291 @@
+namespace stebe
+
+// Stage 2A tests: tokenised palette, first-class native primitives, SegmentedRing,
+// service/needs/provide, typed fails, app.sig, E_NATIVE_VIEW_REMOVED, E_OLD_SYNTAX, E_IMPORT_CYCLE.
+
+test "stage2: palette WCAG checks, duplicate rejection, and SwiftUI helper emission" {
+    let good = r#"module ThemePalette;
+export palette SyncUpPalette for SyncUpTheme {
+    default case unspecified fill #EE80D1 ink #000000 label "Bubblegum";
+    case appOrange fill #FF8B42 ink #000000 label "Orange";
+    case appIndigo fill #360071 ink #FFFFFF label "Indigo";
+}
+"#
+    let m = parse_module("ThemePalette.stebe", good)?
+    m.proto_files.push(ProtoSchemaFile {
+        rel_path: "syncups.proto", package_name: "syncups.v1",
+        enums: ["SyncUpTheme"], messages: Vec.new<ProtoMessageDecl>(),
+    })
+    let proj = compile_modules([move m])?
+    let sw = emit_module_swift(proj.modules[0], proj.modules, "base")
+    assert sw.contains("public enum StebePalette_SyncUpPalette")
+    assert sw.contains("public extension SyncUpTheme")
+    assert sw.contains("[.appOrange, .appIndigo]")
+    assert sw.contains("case .appOrange: Self.stebePaletteColor(0xFF8B42, 0xFF8B42)")
+    assert sw.contains("case .appIndigo: \"Indigo\"")
+
+    let bad_contrast = r#"module BadPalette;
+export palette BadPal for SyncUpTheme {
+    case lowContrast fill #FF8B42 ink #FF9955 label "Bad";
+}
+"#
+    assert compile_error([("BadPalette.stebe", bad_contrast)]).contains("E_CONTRAST")
+
+    let dup_case = r#"module DupPalette;
+export palette DupPal for SyncUpTheme {
+    case appOrange fill #FF8B42 ink #000000 label "Orange";
+    case appOrange fill #360071 ink #FFFFFF label "Dup";
+}
+"#
+    assert compile_error([("DupPalette.stebe", dup_case)]).contains("E_DUP_PALETTE_CASE")
+}
+
+test "stage2: first-class SwiftUI primitives, Slider bridge, SegmentedRing, editable ForEach, and searchable" {
+    let mod_src = r#"module PureControls;
+import DesignSystem;
+export copy CtrlCopy {
+    len = "Length";
+    theme = "Theme";
+    flag = "Flagged";
+    due = "Due Date";
+    name = "Name";
+    add = "Add";
+    search = "Search";
+}
+export palette MiniPalette for ThemeEnum {
+    default case unspecified fill #EE80D1 ink #000000 label "Default";
+    case orange fill #FF8B42 ink #000000 label "Orange";
+}
+export sheet PureEditorSheet(draft: DraftItem, onSave: effect(DraftItem)) {
+    local edited: DraftItem = draft;
+    local query: String = "";
+    NavigationStack {
+        Form {
+            Slider(value: $edited.durationMinutes, in: 5...30, step: 1) {
+                Text(CtrlCopy.len);
+            }
+            Picker(CtrlCopy.theme, selection: $edited.theme) {
+                ForEach(ThemeEnum.selectableCases) { opt in
+                    ZStack {
+                        RoundedRectangle(cornerRadius: radius.control)
+                            .fill(opt.paletteFill);
+                        Text(opt.paletteLabel);
+                    }
+                    .foregroundStyle(opt.paletteInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .tag(opt);
+                }
+            }
+            .pickerStyle(.navigationLink);
+            Toggle(CtrlCopy.flag, isOn: $edited.isFlagged);
+            DatePicker(CtrlCopy.due, selection: $edited.dueDate, displayedComponents: [.date, .hourAndMinute]);
+            ProgressView(value: edited.progress)
+                .tint(color.accent);
+            SegmentedRing(
+                completed: edited.doneCount,
+                total: edited.totalCount,
+                lineWidth: raw(12),
+                trackColor: edited.theme.paletteInk,
+                progressColor: edited.theme.paletteFill,
+            )
+            .overlay {
+                Circle()
+                    .stroke(color.accent, lineWidth: raw(2))
+                    .rotation(Angle(degrees: -90));
+            }
+            ForEach($edited.attendees) { $person in
+                TextField(CtrlCopy.name, text: $person.name);
+            }
+            .onDelete(perform: edited.deleteAttendees);
+            Button(CtrlCopy.add, action: edited.appendEmptyAttendee)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large);
+        }
+        .searchable(text: $query, prompt: CtrlCopy.search);
+    }
+}
+"#
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("PureControls.stebe", mod_src)?)
+    let proj = compile_modules(move mods)?
+    let sw = emit_module_swift(proj.modules[1], proj.modules, "base")
+    assert sw.contains("private func stebeSliderBinding<T: BinaryInteger & Sendable>")
+    assert sw.contains("Slider(value: stebeSliderBinding($$edited.durationMinutes), in: 5...30, step: 1)")
+    assert sw.contains("Picker(CtrlCopy.theme, selection: $$edited.theme)")
+    assert sw.contains(".pickerStyle(.navigationLink)")
+    assert sw.contains(".tag(opt)")
+    assert sw.contains("Toggle(CtrlCopy.flag, isOn: $$edited.isFlagged)")
+    assert sw.contains("DatePicker(CtrlCopy.due, selection: $$edited.dueDate, displayedComponents: [.date, .hourAndMinute])")
+    assert sw.contains("ProgressView(value: min(max(Double(edited.progress), 0.0), 1.0))")
+    assert sw.contains("private struct StebeSegmentedRingArc: Shape")
+    assert sw.contains("nonisolated func path(in rect: CGRect) -> Path")
+    assert sw.contains("StebeSegmentedRing(completed: edited.doneCount, total: edited.totalCount, lineWidth: 12, trackWidth: CGFloat(12) * 2, trackColor: edited.theme.paletteInk, progressColor: edited.theme.paletteFill)")
+    assert sw.contains("Angle(degrees: -90)")
+    assert sw.contains("ForEach($$edited.attendees) { $$person in")
+    assert sw.contains(".onDelete { edited.deleteAttendees($$0) }")
+    assert sw.contains("Button(CtrlCopy.add, action: { edited.appendEmptyAttendee() })")
+    assert sw.contains(".searchable(text: $$query, prompt: Text(CtrlCopy.search))")
+}
+
+test "stage2: service/needs/provide, typed fails exhaustiveness, and flat app.sig" {
+    let svc_mod = r#"module AppServices;
+export service Clock {
+    nowIso() -> String;
+}
+export service Persistence {
+    loadItems() throws -> [Item]?;
+    saveItems(items: [Item]) throws -> Void;
+}
+"#
+    let flow_mod = r#"module ItemsMain;
+import DesignSystem;
+import AppServices;
+export copy ItemsCopy { title = "Items"; retry = "Retry"; loading = "Loading"; }
+export flow ItemsMainFlow(store: ItemsStore) {
+    state list;
+    state loading;
+    state failed;
+    request reloadItems from list, failed -> loading fails { ioError, decodeError } {
+        on .loaded -> become list;
+        on fail .ioError -> become failed;
+        on fail .decodeError -> become failed;
+    }
+    view list { Button(ItemsCopy.title, action: reloadItems).role(primaryCta); }
+    view loading { Text(ItemsCopy.loading).role(pageTitle); }
+    view failed { Button(ItemsCopy.retry, action: reloadItems).role(primaryCta); }
+}
+"#
+    let app_mod = r#"module ItemsApp;
+import AppServices;
+import ItemsMain;
+app ItemsApp {
+    model ItemsStore needs { Clock, Persistence };
+    root -> ItemsMainFlow(store: model, run_reloadItems: model.reloadItems);
+    provide live {
+        Clock.Live;
+        Persistence.File;
+    }
+    provide preview {
+        Clock.Fixed("2026-12-25T09:41:00Z");
+        Persistence.InMemory;
+    }
+    journey reloadFail using preview {
+        tap reloadItems;
+        reply reloadItems(ioError);
+        capture failedScreen;
+    }
+}
+"#
+    let mods = Vec.new<StebeModule>()
+    mods.push(parse_module("DesignSystem.stebe", base_design_module())?)
+    mods.push(parse_module("AppServices.stebe", svc_mod)?)
+    mods.push(parse_module("ItemsMain.stebe", flow_mod)?)
+    mods.push(parse_module("ItemsApp.stebe", app_mod)?)
+    let proj = compile_modules(move mods)?
+
+    let svc_sw = emit_module_swift(proj.modules[1], proj.modules, "base")
+    assert svc_sw.contains("public protocol Clock: Sendable")
+    assert svc_sw.contains("func nowIso() -> String")
+    assert svc_sw.contains("public protocol Persistence: Sendable")
+    assert svc_sw.contains("func loadItems() throws -> [Item]?")
+    assert svc_sw.contains("func saveItems(items: [Item]) throws")
+
+    let entry = emit_application_entry(proj.modules[3].apps[0])?
+    assert entry.contains("SyncUps") == false
+    assert entry.contains("ItemsStore(clock: LiveClock(), persistence: FilePersistence())")
+
+    let host = emit_storyboard_host(proj.modules[3].apps[0], proj.modules[3], proj.modules)
+    assert host.contains("let model = ItemsStore(clock: FixedClock(\"2026-12-25T09:41:00Z\"), persistence: InMemoryPersistence())")
+    assert host.contains("stateId: \"preview\"")
+
+    let sig = format_app_sig(proj.modules)
+    assert sig.contains("token DesignSystem.color.accent ")
+    assert sig.contains("role DesignSystem.primaryCta ")
+    assert sig.contains("service AppServices.Clock { nowIso() -> String } @ AppServices.stebe:")
+    assert sig.contains("flow ItemsMain.ItemsMainFlow(")
+    assert sig.contains("request ItemsMain.ItemsMainFlow.reloadItems from=[list,failed] -> loading fails={ioError,decodeError}")
+    assert sig.contains("app ItemsApp.ItemsApp model=ItemsStore needs={Clock,Persistence} provides=[live,preview]")
+
+    // Missing provider in `provide preview` is rejected with E_MISSING_PROVIDER.
+    let bad_prov = r#"module ItemsApp;
+import AppServices;
+import ItemsMain;
+app ItemsApp {
+    model ItemsStore needs { Clock, Persistence };
+    root -> ItemsMainFlow(store: model, run_reloadItems: model.reloadItems);
+    provide live { Clock.Live; Persistence.File; }
+    provide preview { Clock.Fixed("2026-12-25T09:41:00Z"); }
+}
+"#
+    assert compile_error([
+        ("DesignSystem.stebe", base_design_module()),
+        ("AppServices.stebe", svc_mod.clone()),
+        ("ItemsMain.stebe", flow_mod.clone()),
+        ("ItemsApp.stebe", bad_prov),
+    ]).contains("E_MISSING_PROVIDER")
+
+    // Unhandled declared failure -> E_UNHANDLED_FAILURE.
+    let unhandled_fail = r#"module BadFail;
+import DesignSystem;
+export copy FailCopy { go = "Go"; wait = "Wait"; err = "Err"; }
+export flow BadFailFlow {
+    state idle;
+    state loading;
+    state failed;
+    request fetch from idle -> loading fails { ioError, decodeError } {
+        on .ok -> become idle;
+        on fail .ioError -> become failed;
+    }
+    view idle { Button(FailCopy.go, action: fetch).role(primaryCta); }
+    view loading { Text(FailCopy.wait).role(pageTitle); }
+    view failed { Text(FailCopy.err).role(pageTitle); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadFail.stebe", unhandled_fail)]).contains("E_UNHANDLED_FAILURE")
+
+    // Unreachable failure arm -> E_UNREACHABLE_FAILURE.
+    let unreach_fail = r#"module BadFail2;
+import DesignSystem;
+export copy FailCopy { go = "Go"; wait = "Wait"; err = "Err"; }
+export flow BadFailFlow {
+    state idle;
+    state loading;
+    state failed;
+    request fetch from idle -> loading fails { ioError } {
+        on .ok -> become idle;
+        on fail .ioError -> become failed;
+        on fail .ghostError -> become failed;
+    }
+    view idle { Button(FailCopy.go, action: fetch).role(primaryCta); }
+    view loading { Text(FailCopy.wait).role(pageTitle); }
+    view failed { Text(FailCopy.err).role(pageTitle); }
+}
+"#
+    assert compile_error([("DesignSystem.stebe", base_design_module()), ("BadFail2.stebe", unreach_fail)]).contains("E_UNREACHABLE_FAILURE")
+}
+
+test "stage2: rejects native view/component escape hatches, import cycles, and emits actionable fix hints" {
+    let nat_view = "module BadNat;\nexport native view CustomHack(x: String)\n"
+    let e1 = compile_error([("BadNat.stebe", nat_view.clone())])
+    assert e1.contains("E_NATIVE_VIEW_REMOVED")
+
+    let nat_comp = "module BadNat2;\nexport native component LegacyLeaf(x: String)\n"
+    let e2 = compile_error([("BadNat2.stebe", nat_comp)])
+    assert e2.contains("E_NATIVE_VIEW_REMOVED")
+
+    let cyc_a = "module ModA;\nimport ModB;\nexport copy CopyA { a = \"A\"; }\n"
+    let cyc_b = "module ModB;\nimport ModA;\nexport copy CopyB { b = \"B\"; }\n"
+    let e3 = compile_error([("ModA.stebe", cyc_a), ("ModB.stebe", cyc_b)])
+    assert e3.contains("E_IMPORT_CYCLE")
+
+    // Verify formatted diagnostics include a concrete one-line `fix:` hint.
+    let formatted = try {
+        let _ = parse_module("BadNat.stebe", nat_view)?
+        ""
+    } catch {
+        Problem { at, code, message, fix } => format_problem(Problem { at, code, message, fix })
+    }
+    assert formatted.contains("error[E_NATIVE_VIEW_REMOVED]")
+    assert formatted.contains("fix: ")
+}

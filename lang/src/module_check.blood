@@ -1,0 +1,347 @@
+namespace stebe
+
+pub fn max_module_lines() -> u64 { 180 }
+pub fn max_data_module_lines() -> u64 { 300 }
+
+fn is_pure_data_module(m: StebeModule) -> bool {
+    let has_data = !m.tokens_decls.is_empty() || !m.palettes.is_empty() || !m.copies.is_empty() || !m.services.is_empty()
+    has_data && m.components.is_empty() && m.variants.is_empty() && m.flows.is_empty() && m.apps.is_empty()
+}
+
+pub struct SymbolIndex {
+    module_by_name: Map<str, u64>,
+    exported_symbols: Set<str>,
+    // "Module.Symbol" -> "tokens" | "palette" | "role" | "schema" | "copy" | "service" | "component" | "sheet" | "variant" | "flow"
+    symbol_kinds: Map<str, str>,
+    component_slots: Map<str, Vec<str>>,
+    component_indices: Map<str, u64>,
+    flow_states: Map<str, Vec<str>>,
+}
+
+fn check_descriptive_name(tok: Token, kind: str) fails { Problem } {
+    let t = tok.text
+    if t.len() < 4
+        || t == "View" || t == "Item" || t == "Row" || t == "Card"
+        || t == "Data" || t == "Page" || t == "Main" || t == "Screen" || t == "Test"
+    {
+        fail err(tok.span, "E_TERSE_NAME",
+            "exported $kind '$t' is too generic or terse; use a descriptive ripgrep-friendly name")
+    }
+}
+
+pub fn build_symbol_index(modules: Vec<StebeModule>) -> SymbolIndex fails { Problem } {
+    let mod_map = Map.new<str, u64>()
+    let exported = Set.new<str>()
+    let kinds = Map.new<str, str>()
+    let slots = Map.new<str, Vec<str>>()
+    let comp_idx = Map.new<str, u64>()
+    let fstates = Map.new<str, Vec<str>>()
+
+    let mi = 0u64
+    while mi < modules.len() {
+        let m = modules[mi]
+        let mname = m.name.text
+        let limit = if is_pure_data_module(m) { max_data_module_lines() } else { max_module_lines() }
+        if m.line_count > limit {
+            fail err(m.name.span, "E_MODULE_SIZE",
+                "module '$mname' has ${m.line_count} lines (limit $limit); split into deep Ousterhout UI modules")
+        }
+        if mod_map.contains(mname) {
+            fail err(m.name.span, "E_DUP_MODULE", "duplicate module '$mname'")
+        }
+        mod_map.insert(mname.clone(), mi)
+
+        for td in m.tokens_decls {
+            let key = "$mname.tokens"
+            kinds.insert(key.clone(), "tokens")
+            if td.exported { let _ = exported.insert(move key) }
+        }
+        for pal in m.palettes {
+            if pal.exported { check_descriptive_name(pal.name, "palette")? }
+            let key = "$mname.${pal.name.text}"
+            if kinds.contains(key) { fail err(pal.name.span, "E_DUP_SYM", "duplicate symbol '$key'") }
+            kinds.insert(key.clone(), "palette")
+            if pal.exported { let _ = exported.insert(move key) }
+        }
+        for r in m.roles {
+            if r.exported { check_descriptive_name(r.name, "role")? }
+            let key = "$mname.${r.name.text}"
+            if kinds.contains(key) { fail err(r.name.span, "E_DUP_SYM", "duplicate symbol '$key'") }
+            kinds.insert(key.clone(), "role")
+            if r.exported { let _ = exported.insert(move key) }
+        }
+        for pf in m.proto_files {
+            for msg in pf.messages {
+                let key = "$mname.${msg.name}"
+                kinds.insert(key.clone(), "schema")
+                let _ = exported.insert(move key)
+            }
+            for en in pf.enums {
+                let key = "$mname.${en}"
+                kinds.insert(key.clone(), "schema")
+                let _ = exported.insert(move key)
+            }
+        }
+        for cp in m.copies {
+            let key = "$mname.${cp.name.text}"
+            if kinds.contains(key) { fail err(cp.name.span, "E_DUP_SYM", "duplicate symbol '$key'") }
+            kinds.insert(key.clone(), "copy")
+            if cp.exported { let _ = exported.insert(move key) }
+        }
+        for svc in m.services {
+            if svc.exported { check_descriptive_name(svc.name, "service")? }
+            let key = "$mname.${svc.name.text}"
+            if kinds.contains(key) { fail err(svc.name.span, "E_DUP_SYM", "duplicate symbol '$key'") }
+            kinds.insert(key.clone(), "service")
+            if svc.exported { let _ = exported.insert(move key) }
+        }
+        let ci = 0u64
+        while ci < m.components.len() {
+            let c = m.components[ci]
+            let kind_str = if c.is_sheet { "sheet" } else { "component" }
+            if c.exported { check_descriptive_name(c.name, kind_str)? }
+            let key = "$mname.${c.name.text}"
+            if kinds.contains(key) { fail err(c.name.span, "E_DUP_SYM", "duplicate symbol '$key'") }
+            kinds.insert(key.clone(), kind_str)
+            if c.exported { let _ = exported.insert(key.clone()) }
+            let req = Vec.new<str>()
+            for s in c.required_slots { req.push(s.text.clone()) }
+            slots.insert(key.clone(), move req)
+            comp_idx.insert(move key, ci)
+            ci += 1
+        }
+        for v in m.variants {
+            let key = "$mname.${v.name.text}"
+            if kinds.contains(key) { fail err(v.name.span, "E_DUP_SYM", "duplicate symbol '$key'") }
+            kinds.insert(key.clone(), "variant")
+            if v.exported { let _ = exported.insert(move key) }
+        }
+        for f in m.flows {
+            if f.exported { check_descriptive_name(f.name, "flow")? }
+            let key = "$mname.${f.name.text}"
+            if kinds.contains(key) { fail err(f.name.span, "E_DUP_SYM", "duplicate symbol '$key'") }
+            kinds.insert(key.clone(), "flow")
+            if f.exported { let _ = exported.insert(key.clone()) }
+            let st_list = Vec.new<str>()
+            for s in f.states { st_list.push(s.name.text.clone()) }
+            fstates.insert(move key, move st_list)
+        }
+        mi += 1
+    }
+
+    SymbolIndex {
+        module_by_name: move mod_map,
+        exported_symbols: move exported,
+        symbol_kinds: move kinds,
+        component_slots: move slots,
+        component_indices: move comp_idx,
+        flow_states: move fstates,
+    }
+}
+
+pub fn resolve_visible_symbol(
+    idx: SymbolIndex,
+    current_mod: StebeModule,
+    name: str,
+    want_kind: str,
+    at: SourceSpan,
+) -> Option<str> fails { Problem } {
+    let local_key = "${current_mod.name.text}.$name"
+    if idx.symbol_kinds.lookup(local_key) is .Some(k) {
+        if k == want_kind { return .Some(move local_key) }
+    }
+    let found: Option<str> = .None
+    for imp in current_mod.imports {
+        let cand = "${imp.text}.$name"
+        if idx.symbol_kinds.lookup(cand) is .Some(k) {
+            if k != want_kind { continue }
+            if !idx.exported_symbols.contains(cand) {
+                fail err(at, "E_PRIVATE_SYMBOL",
+                    "'$name' in module '${imp.text}' is private; mark it 'export' or keep it internal")
+            }
+            if found is .Some(prev) {
+                fail err(at, "E_AMBIGUOUS", "ambiguous $want_kind '$name' (matches $prev and $cand)")
+            }
+            found = .Some(move cand)
+        }
+    }
+    move found
+}
+
+fn build_component_allowed_roots(m: StebeModule, modules: Vec<StebeModule>, params: Vec<ParamDecl>, locals: Vec<LocalVarDecl>) -> Set<str> {
+    let allowed = Set.new<str>()
+    for p in params { let _ = allowed.insert(p.name.text.clone()) }
+    for l in locals { let _ = allowed.insert(l.name.text.clone()) }
+    // Design tokens, copy namespaces, and standard SwiftUI value/shape constructors.
+    let builtins = [
+        "copy", "color", "space", "radius", "hitTarget", "icon", "true", "false", "nil",
+        "Color", "CGFloat", "Double", "Float", "Int", "Int32", "Int64", "String", "LocalizedStringResource", "Date", "Duration", "Locale", "Angle",
+        "Capsule", "Circle", "RoundedRectangle", "ConcentricRectangle", "Rectangle", "SegmentedRing",
+        "EdgeInsets", "UnitPoint", "Alignment", "HorizontalAlignment", "VerticalAlignment",
+        "NavigationLink", "NavigationStack", "LabeledContent", "ContentUnavailableView", "Form", "List", "Section", "ScrollView",
+        "VStack", "HStack", "ZStack", "Spacer", "Divider", "Menu", "EmptyView",
+        "Picker", "Slider", "Toggle", "TextField", "DatePicker", "ProgressView", "Text", "Label", "Image", "Button",
+        "ToolbarSpacer", "DefaultToolbarItem", "ToolbarOverflowMenu", "GlassEffectContainer", "Tab",
+    ]
+    for b in builtins { let _ = allowed.insert(b.clone()) }
+    for cp in m.copies { let _ = allowed.insert(cp.name.text.clone()) }
+    for pal in m.palettes {
+        let _ = allowed.insert(pal.name.text.clone())
+        let _ = allowed.insert(pal.enum_name.text.clone())
+    }
+    for r in m.roles { let _ = allowed.insert(r.name.text.clone()) }
+    for c in m.components { let _ = allowed.insert(c.name.text.clone()) }
+    for pf in m.proto_files {
+        for msg in pf.messages { let _ = allowed.insert(msg.name.clone()) }
+        for en in pf.enums { let _ = allowed.insert(en.clone()) }
+    }
+    for imp in m.imports {
+        for om in modules {
+            if om.name.text != imp.text { continue }
+            for cp in om.copies { if cp.exported { let _ = allowed.insert(cp.name.text.clone()) } }
+            for pal in om.palettes {
+                if pal.exported {
+                    let _ = allowed.insert(pal.name.text.clone())
+                    let _ = allowed.insert(pal.enum_name.text.clone())
+                }
+            }
+            for r in om.roles { if r.exported { let _ = allowed.insert(r.name.text.clone()) } }
+            for c in om.components { if c.exported { let _ = allowed.insert(c.name.text.clone()) } }
+            for pf in om.proto_files {
+                for msg in pf.messages { let _ = allowed.insert(msg.name.clone()) }
+                for en in pf.enums { let _ = allowed.insert(en.clone()) }
+            }
+        }
+    }
+    move allowed
+}
+
+pub fn check_module_boundaries(modules: Vec<StebeModule>, idx: SymbolIndex) fails { Problem } {
+    for m in modules {
+        for imp in m.imports {
+            if !idx.module_by_name.contains(imp.text) {
+                fail err(imp.span, "E_IMPORT", "unknown imported module '${imp.text}'")
+            }
+        }
+    }
+    check_import_cycles(modules, idx)?
+    for m in modules {
+
+        for c in m.components {
+            let allowed = build_component_allowed_roots(m, modules, c.params, c.locals)
+            check_component_scope(c.body, c.name.text, allowed, m, idx)?
+            if !c.is_sheet { check_not_shallow_wrapper(c, m, idx)? }
+        }
+
+        for v in m.variants {
+            if v.is_flow_variant {
+                let resolved = resolve_visible_symbol(idx, m, v.target_name.text, "flow", v.target_name.span)?
+                if resolved.is_none() {
+                    fail err(v.target_name.span, "E_VARIANT_TARGET",
+                        "flow variant '${v.name.text}' targets unknown flow '${v.target_name.text}'")
+                }
+            } else {
+                let resolved = resolve_visible_symbol(idx, m, v.target_name.text, "component", v.target_name.span)?
+                let .Some(qcomp) = resolved else {
+                    fail err(v.target_name.span, "E_VARIANT_TARGET",
+                        "variant '${v.name.text}' targets unknown component '${v.target_name.text}'")
+                }
+                let target_params = find_component_params(modules, qcomp)
+                let allowed = build_component_allowed_roots(m, modules, target_params, Vec.new<LocalVarDecl>())
+                check_component_scope(v.body, v.name.text, allowed, m, idx)?
+            }
+        }
+    }
+}
+
+fn find_component_params(modules: Vec<StebeModule>, qcomp: str) -> Vec<ParamDecl> {
+    for m in modules {
+        for c in m.components {
+            if "${m.name.text}.${c.name.text}" == qcomp { return c.params.clone() }
+        }
+    }
+    Vec.new<ParamDecl>()
+}
+
+fn check_root_allowed(root: str, full_expr: str, at: SourceSpan, comp_name: str, allowed: Set<str>) fails { Problem } {
+    if root.is_empty() || allowed.contains(root) { return }
+    fail err(at, "E_GLOBAL_STATE",
+        "component '$comp_name' cannot reach into ambient '$full_expr'; pass typed inputs across its boundary")
+}
+
+fn check_component_scope(node: ViewNode, comp_name: str, allowed: Set<str>, m: StebeModule, idx: SymbolIndex) fails { Problem } {
+    if node.kind == "view" {
+        let _ = resolve_visible_symbol(idx, m, node.name.text, "component", node.name.span)?
+    }
+    for a in node.args {
+        if a.is_action {
+            if a.action_target != "dismiss" {
+                check_root_allowed(a.root_ident, a.action_target, a.span, comp_name, allowed)?
+            }
+            if !a.action_arg.is_empty() {
+                let first_seg = first_ident_segment(a.action_arg)
+                check_root_allowed(first_seg, a.action_arg, a.span, comp_name, allowed)?
+            }
+        } else if !a.is_raw {
+            check_root_allowed(a.root_ident, a.expr, a.span, comp_name, allowed)?
+        }
+    }
+    if node.kind == "foreach" {
+        let raw_src = if node.loop_source.starts_with("$") { node.loop_source[1..node.loop_source.len()].clone() } else { node.loop_source.clone() }
+        let src_root = first_ident_segment(raw_src)
+        check_root_allowed(src_root, node.loop_source, node.name.span, comp_name, allowed)?
+    }
+    if node.kind == "peerChoices" {
+        let coll_root = first_ident_segment(node.peer_collection)
+        check_root_allowed(coll_root, node.peer_collection, node.name.span, comp_name, allowed)?
+        check_root_allowed(node.peer_action.text, node.peer_action.text, node.peer_action.span, comp_name, allowed)?
+    }
+
+    let child_scope = allowed.clone()
+    if !node.let_name.is_empty() {
+        let _ = child_scope.insert(node.let_name.clone())
+    }
+    if node.kind == "foreach" && !node.loop_item.is_empty() {
+        let clean_item = if node.loop_item.starts_with("$") { node.loop_item[1..node.loop_item.len()].clone() } else { node.loop_item.clone() }
+        let _ = child_scope.insert(move clean_item)
+    }
+    for md in node.mods {
+        for a in md.args {
+            if !a.is_raw && md.name.text != "role" {
+                check_root_allowed(a.root_ident, a.expr, a.span, comp_name, child_scope)?
+            }
+        }
+        for mc in md.children {
+            check_component_scope(mc, comp_name, child_scope, m, idx)?
+        }
+    }
+    for ch in node.children {
+        check_component_scope(ch, comp_name, child_scope, m, idx)?
+    }
+    for ec in node.else_children {
+        check_component_scope(ec, comp_name, child_scope, m, idx)?
+    }
+    for cl in node.extra_closures {
+        for ch in cl.children { check_component_scope(ch, comp_name, child_scope, m, idx)? }
+    }
+}
+
+fn first_ident_segment(path: str) -> str {
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == 46 { return path[0..i].clone() }
+        i += 1
+    }
+    path.clone()
+}
+
+fn check_not_shallow_wrapper(c: ComponentDecl, m: StebeModule, idx: SymbolIndex) fails { Problem } {
+    let b = c.body
+    if b.kind != "view" { return }
+    if !b.children.is_empty() || !b.mods.is_empty() || !c.required_slots.is_empty() { return }
+    let callee = resolve_visible_symbol(idx, m, b.name.text, "component", b.name.span)?
+    if callee is .Some(target_qname) {
+        fail err(c.name.span, "E_SHALLOW_WRAPPER",
+            "component '${c.name.text}' is a shallow pass-through wrapper around '$target_qname'; inline it or add real layout/slot value")
+    }
+}

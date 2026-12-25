@@ -159,17 +159,17 @@ type RuntimeUnverifiedSiteRecord struct {
 }
 
 type RuntimeStackedStateRecord struct {
-	StateID                         string   `json:"stateId"`
-	DisplayTitle                    string   `json:"displayTitle"`
-	StateGroup                      string   `json:"stateGroup"`
-	IsDefaultState                  bool     `json:"isDefaultState"`
-	CallerScreenSiteID              string   `json:"callerScreenSiteId"`
-	ScenarioID                      string   `json:"scenarioId"`
-	ModelStateSummary               string   `json:"modelStateSummary"`
-	BehaviouralHash                 string   `json:"behaviouralHash"`
-	VisualGroupKey                  string   `json:"visualGroupKey"`
-	HasSameVisualDifferentNextAct   bool     `json:"hasSameVisualDifferentNextAction"`
-	DistinctNextActionDescriptions  []string `json:"distinctNextActionDescriptions"`
+	StateID                        string   `json:"stateId"`
+	DisplayTitle                   string   `json:"displayTitle"`
+	StateGroup                     string   `json:"stateGroup"`
+	IsDefaultState                 bool     `json:"isDefaultState"`
+	CallerScreenSiteID             string   `json:"callerScreenSiteId"`
+	ScenarioID                     string   `json:"scenarioId"`
+	ModelStateSummary              string   `json:"modelStateSummary"`
+	BehaviouralHash                string   `json:"behaviouralHash"`
+	VisualGroupKey                 string   `json:"visualGroupKey"`
+	HasSameVisualDifferentNextAct  bool     `json:"hasSameVisualDifferentNextAction"`
+	DistinctNextActionDescriptions []string `json:"distinctNextActionDescriptions"`
 }
 
 type RuntimeScreenSiteRecord struct {
@@ -408,7 +408,7 @@ func ComputeSourceTreeHash(absAppDir string) (string, error) {
 			}
 			ext := filepath.Ext(path)
 			name := entry.Name()
-			if ext != ".swift" && name != "stebe_target.json" && name != "project.pbxproj" && name != "project.xcproj" && ext != ".xcproj" {
+			if ext != ".swift" && ext != ".stebe" && ext != ".proto" && ext != ".textproto" && name != "stebe_target.json" && name != "project.pbxproj" && name != "project.xcproj" && ext != ".xcproj" {
 				return nil
 			}
 			for _, ex := range excludes {
@@ -704,17 +704,17 @@ func AssembleApplicationScreenGraph(
 			var states []*stebev1.StackedScreenState
 			for _, st := range rs.StackedStates {
 				states = append(states, &stebev1.StackedScreenState{
-					StateId:                           st.StateID,
-					DisplayTitle:                      st.DisplayTitle,
-					StateGroup:                        st.StateGroup,
-					IsDefaultState:                    st.IsDefaultState,
-					CallerScreenSiteId:                st.CallerScreenSiteID,
-					ScenarioId:                        st.ScenarioID,
-					ModelStateSummary:                 st.ModelStateSummary,
-					BehaviouralHash:                   st.BehaviouralHash,
-					VisualGroupKey:                    st.VisualGroupKey,
-					HasSameVisualDifferentNextAction:  st.HasSameVisualDifferentNextAct,
-					DistinctNextActionDescriptions:    st.DistinctNextActionDescriptions,
+					StateId:                          st.StateID,
+					DisplayTitle:                     st.DisplayTitle,
+					StateGroup:                       st.StateGroup,
+					IsDefaultState:                   st.IsDefaultState,
+					CallerScreenSiteId:               st.CallerScreenSiteID,
+					ScenarioId:                       st.ScenarioID,
+					ModelStateSummary:                st.ModelStateSummary,
+					BehaviouralHash:                  st.BehaviouralHash,
+					VisualGroupKey:                   st.VisualGroupKey,
+					HasSameVisualDifferentNextAction: st.HasSameVisualDifferentNextAct,
+					DistinctNextActionDescriptions:   st.DistinctNextActionDescriptions,
 				})
 			}
 

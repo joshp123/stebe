@@ -1,0 +1,74 @@
+module SmartListTile;
+import DesignSystem;
+import SchemaAndWorld;
+
+export component SmartListTile(
+    title: LocalizedStringResource,
+    countText: String,
+    symbolName: String,
+    gradientStart: Color,
+    gradientEnd: Color,
+) requires {
+    slot tileBadge;
+    slot tileCount;
+    slot tileLabel;
+} {
+    VStack(alignment: .leading, spacing: space.gutter) {
+        HStack(alignment: .top, spacing: space.tight) {
+            slot tileBadge {
+                Icon(symbolName)
+                    .role(smartTileIcon)
+                    .frame(width: 28, height: 28, alignment: .leading);
+            }
+            Spacer();
+            slot tileCount {
+                Text(countText)
+                    .role(smartTileCount)
+                    .fixedSize(horizontal: true, vertical: false);
+            }
+        }
+        slot tileLabel {
+            Text(title).role(smartTileTitle);
+        }
+    }
+    .padding(.horizontal, space.tileInset)
+    .padding(.vertical, space.gutter)
+    .frame(maxWidth: .infinity, minHeight: hitTarget.tap, alignment: .leading)
+    .background {
+        LinearGradient(colors: [gradientStart, gradientEnd], startPoint: .topLeading, endPoint: .bottomTrailing);
+    }
+    .clipShape(RoundedRectangle(cornerRadius: radius.smartTile, style: .continuous))
+    .contentShape(RoundedRectangle(cornerRadius: radius.smartTile, style: .continuous));
+}
+
+export component UserListRow(list: ReminderList, countText: String) requires {
+    slot listIcon;
+    slot listTitle;
+    slot listCount;
+} {
+    HStack(spacing: space.gutter) {
+        slot listIcon {
+            ZStack {
+                Circle().fill(list.color.paletteFill);
+                Icon(list.icon.symbolName)
+                    .role(listBadgeIcon)
+                    .foregroundStyle(list.color.paletteInk);
+            }
+            .frame(width: 30, height: 30);
+        }
+        slot listTitle {
+            Text(list.displayName).role(listRowTitle);
+        }
+        Spacer();
+        slot listCount {
+            Text(countText)
+                .role(listRowCount)
+                .fixedSize(horizontal: true, vertical: false);
+        }
+        Icon(icon.chevron).role(listChevron);
+    }
+    .padding(.horizontal, space.standard)
+    .padding(.vertical, space.tight)
+    .frame(maxWidth: .infinity, minHeight: hitTarget.tap, alignment: .leading)
+    .contentShape(Rectangle());
+}

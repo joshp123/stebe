@@ -129,10 +129,17 @@ func (s *SpatialCanvasHTTPServer) registerRoutes() {
 	}))
 	s.mux.HandleFunc("POST /api/rebuild", s.handleRebuild)
 	s.mux.HandleFunc("GET /api/events", s.handleServerSentEvents)
+	s.mux.HandleFunc("GET /apps.json", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"apps": []any{}})
+	})
 
 	artifactFS := http.StripPrefix("/artifacts/", http.FileServer(http.Dir(s.config.OutputDirectory)))
 	s.mux.Handle("GET /artifacts/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Query().Get("b") != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		if filepath.Ext(r.URL.Path) == ".pb" {
 			w.Header().Set("Content-Type", "application/x-protobuf")
 		}

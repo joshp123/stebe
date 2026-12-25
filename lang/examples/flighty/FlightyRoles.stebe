@@ -1,0 +1,140 @@
+module FlightyRoles;
+import DesignSystem;
+
+export role airportCodeLeading {
+    type: airportHero;
+    color: ink;
+    align: leading;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role airportCodeTrailing {
+    type: airportHero;
+    color: ink;
+    align: trailing;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role passportHeroValue {
+    type: metricHero;
+    color: ink;
+    align: leading;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role passportMetricValue {
+    type: screenTitle;
+    color: ink;
+    align: leading;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role flightNumberHeading {
+    type: sectionTitle;
+    color: ink;
+    align: leading;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role sectionHeading {
+    type: cardTitle;
+    color: ink;
+    align: leading;
+    lineLimit: 1;
+}
+
+export role rowTitle {
+    type: telemetryVal;
+    color: ink;
+    align: leading;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role rowSubtitle {
+    type: secondaryCopy;
+    color: muted;
+    align: leading;
+    lineLimit: 2;
+}
+
+export role rowSubtitleSingle {
+    type: secondaryCopy;
+    color: muted;
+    align: leading;
+    lineLimit: 1;
+}
+
+export role rowSubtitleTrailing {
+    type: secondaryCopy;
+    color: muted;
+    align: trailing;
+    lineLimit: 1;
+}
+
+export role telemetryLabel {
+    type: microLabel;
+    color: muted;
+    align: leading;
+    uppercase: true;
+    lineLimit: 1;
+}
+
+export role telemetryValue {
+    type: telemetryVal;
+    color: ink;
+    align: leading;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role telemetryValueGreen {
+    type: telemetryVal;
+    color: statusGreen;
+    align: leading;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role telemetryValueAmber {
+    type: telemetryVal;
+    color: statusAmber;
+    align: leading;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role telemetryValueTrailing {
+    type: telemetryVal;
+    color: ink;
+    align: trailing;
+    tabular: true;
+    lineLimit: 1;
+}
+
+export role statusBadgeBase {
+    type: microLabel;
+    radius: pill;
+    padH: tight;
+    padV: xs;
+    align: center;
+    uppercase: true;
+    lineLimit: 1;
+}
+
+export role proBadge {
+    type: microLabel;
+    color: proGold;
+    fill: badgeBgGold;
+    radius: pill;
+    padH: tight;
+    padV: xs;
+    align: center;
+    uppercase: true;
+    lineLimit: 1;
+}

@@ -1,30 +1,40 @@
 ---
 name: stebe
-description: Compile an iOS SwiftUI app or Xcode project into a simulator-free visual app tree, vector HTML/PNG screen contact sheets, and component blast-radius maps. Use whenever editing, reviewing, or verifying iOS SwiftUI views, flows, Dark Mode, Dynamic Type, or shared component changes.
+description: Build, check, format, and visually verify native iOS SwiftUI apps written in Stebe (.stebe + .proto + pure Foundation Swift stores) or inspect existing SwiftUI .xcodeproj targets without booting an iOS Simulator. Use when starting a greenfield iOS app, editing Stebe UI modules, auditing Apple HIG / WCAG contrast / tap targets, or rendering Light and Dark native iOS 27 storyboards.
 ---
 
 # Stebe
 
-Stebe gives you and the person you work with a truthful, always-in-sync visual overview of a SwiftUI iOS app without booting an iOS Simulator. It instruments a staged copy of the app's Swift source with SwiftSyntax, mounts the real SwiftUI views headlessly on macOS via Mac Catalyst and a CoreText Dynamic Type interposer, explores concrete transitions, and emits:
+Stebe is a compiled UI language and simulator-free native storyboard compiler for iOS SwiftUI apps. It emits clean native SwiftUI (`@Observable`, `NavigationStack`, iOS 27 Liquid Glass toolbars, `LocalizedStringResource`) with zero runtime overhead, enforces 94 compile-time wiring/contrast/HIG checks, renders every declared screen, route, sheet, alert, and dialog natively via headless Mac Catalyst (~10s, ~200 MB RAM, no iOS Simulator), and audits layout with 10 automated optical redline checks.
 
-- `.stebe-out/renders/all_screens_contact_sheet.png` and per-screen `.html.png` renders across iPhone sizes (`iphone-17-pro`, `iphone-12-mini`), Light and Dark appearance, and Dynamic Type (`default`, `accessibility_large`), so you can visually inspect every screen you touched before handing work back.
-- `.stebe-out/application_screen_graph.pb` and `.stebe-out/renders/*.fragment.html`, consumed by the decoupled live-syncing spatial App Tree viewer (`stebe serve`).
-- Plain-text structural maps and blast-radius reports (`stebe map` and `stebe impact <Symbol>`), explicitly marking unreached screens, closed menus, custom gestures, and `UIViewRepresentable` wrappers as `unverified` rather than guessing.
+## Core workflow for `.stebe` projects
 
-## Commands
+1. **Discover symbols without an LSP:** Run `stebe sig <dir>` (flat greppable signature index) and `stebe map <dir>` (every screen, state, route, sheet, alert, wired control, and transition).
+2. **Check blast radius before editing:** Run `stebe impact <dir> <Symbol>` before modifying any component, sheet, action, or Protobuf type.
+3. **Keep UI and domain logic strictly separated:**
+   - All views, layouts, tokens, palettes, copy decks, flows, navigation, sheets, alerts, and typed failure paths belong in `.stebe` modules (`<= 180` lines per UI module, `<= 300` lines per data module).
+   - Domain models live in `.proto` files with one canonical `.textproto` fixture.
+   - Stores live in pure Foundation/Observation `.swift` files behind `export service` interfaces (`provide live` / `provide preview`). Never `import SwiftUI` or declare `: View` in hand-written `.swift` (`E_SWIFTUI_ESCAPE`).
+4. **Format and check on every edit:**
+   - `stebe fmt <dir>` formats `.stebe` files canonically (explicit `;` on non-block statements, clean `}` on blocks, 4-space indent, idempotent).
+   - `stebe check <dir>` runs the SwiftUI escape guard and all 94 compile-time checks (wiring, reachability, WCAG 2.1 Light & Dark contrast, `>= 44pt` hit targets, Apple HIG & iOS 27 guardrails, exhaustive `fails { ... }` handling). Every diagnostic prints an actionable `fix:` line (see `docs/ERROR_CODES.md`).
+5. **Gate against regressions:** Run `stebe compare <baseDir> <candidateDir>` to catch weakened visual roles or broken/rewired controls (exits `3` on regression).
+6. **Build native app + storyboard + optical audit:** Run `stebe build <dir> --out .stebe-out`. This compiles SwiftUI modules, runs store contract tests, builds `<Product>.app`, captures native Light & Dark iOS 27 PNG frames, writes `layout.txt` and `layout.png`, and emits `app_graph.pb` and `app.sig`. Inspect `layout.txt` (`0 errors`) and view `layout.png` / frame PNGs with your image reader before handing work back.
+7. **Live spatial viewer:** Run `stebe serve <dir> --listen 0.0.0.0:7890` to inspect the click-through spatial storyboard over HTTP/SSE.
 
-Run `stebe` from your shell against an `.xcodeproj` (classic `project.pbxproj` or Xcode 27 `project.xcproj`), an inner `project.xcproj` file, or a directory of SwiftUI files:
+## Existing SwiftUI `.xcodeproj` workflow
 
-- `stebe build <App.xcodeproj>` compiles the bundle, renders all variants headlessly in a few seconds (~200 MB RAM, no Simulator), and writes `.stebe-out/renders/all_screens_contact_sheet.png`.
-- `stebe xcode-phase [<App.xcodeproj>]` checks the Swift source hash in under 50 ms and rebuilds only when Swift files changed; add it as a post-build Run Script phase in Xcode so the bundle never drifts out of sync with the app.
-- `stebe map <App.xcodeproj>` prints all regions, mounted and unmounted screens, verified transitions, shared components reused across two or more screens, and unverified boundaries.
-- `stebe impact <App.xcodeproj> <ViewOrSymbol>` reports every screen and flow affected by changing a shared SwiftUI component, copy constant, or design token.
-- `stebe serve <App.xcodeproj> --listen 0.0.0.0:7890` serves the live-reloading App Tree web viewer and watches Swift files for edits.
+`stebe` also inspects existing iOS SwiftUI `.xcodeproj` projects (classic `project.pbxproj` and Xcode 27 `project.xcproj`) without booting an iOS Simulator:
 
-## Typed sample scenarios (optional)
+- `stebe build <App.xcodeproj>` renders variants headlessly (~200 MB RAM) and writes `.stebe-out/renders/all_screens_contact_sheet.png`.
+- `stebe xcode-phase [<App.xcodeproj>]` checks the Swift source hash in under 50 ms and rebuilds only when Swift files changed.
+- `stebe map <App.xcodeproj>` and `stebe impact <App.xcodeproj> <Symbol>` report screens, transitions, shared components, and blast radius.
+- `stebe serve <App.xcodeproj> --listen 0.0.0.0:7890` serves the live-reloading spatial viewer.
 
-An untouched `@main App` with a zero-argument `WindowGroup` root builds automatically with zero Stebe imports. When an app needs rich deterministic sample data (such as a populated account alongside a fresh-install empty state) without adding wrappers to production views, add a small `Scenarios.swift` file conforming to `StebeApplicationScenarios` (guarded or placed beside the `.xcodeproj`; see `examples/Trailbook/TrailbookScenarios.swift`).
+## Reference files in the repo
 
-## Working well with Stebe
-
-Before changing a shared SwiftUI view or token, check `stebe impact` so you see every caller screen and flow it touches, including unmounted screens declared in source. After editing SwiftUI layout or styling, run `stebe build` and read the rendered PNGs in `.stebe-out/renders/` (including Dark Mode, `iphone-12-mini`, and `accessibility_large`) with your image viewer tool to verify typography, truncation, contrast, and hit-targets with your own eyes.
+- `lang/LANGUAGE.md`: full `.stebe` syntax, tokens, palettes, first-class controls, flows, and services
+- `lang/ARCHITECTURE.md`: UI/backend boundary and single-command build pipeline
+- `docs/WHY_STEBE.md`: language-design comparison against raw SwiftUI
+- `docs/ERROR_CODES.md`: all 94 compile-time error codes and 10 optical redline codes
+- `lang/examples/apple_reminders/RemindersApp.stebe` and `lang/examples/syncups/SyncUpsApp.stebe`: complete verified pure-Stebe apps

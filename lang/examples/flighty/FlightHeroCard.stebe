@@ -1,0 +1,141 @@
+module FlightHeroCard;
+import DesignSystem;
+import FlightyRoles;
+import SchemaAndWorld;
+import FlightyCopy;
+
+export component FlightStatusPill(flight: FlightRecord) requires {
+    slot badge;
+} {
+    slot badge {
+        Text(flight.statusShortLabel)
+            .role(statusBadgeBase)
+            .foregroundStyle(flight.status.paletteInk)
+            .background(flight.status.paletteFill, in: Capsule())
+            .fixedSize(horizontal: true, vertical: false);
+    }
+}
+
+export component LiveFlightHeroCard(flight: FlightRecord, onOpenDetail: effect(String)) requires {
+    slot airlineHeader;
+    slot routeCodes;
+    slot progressTrack;
+    slot gateStrip;
+    slot inboundStrip;
+} {
+    Button(action: onOpenDetail(flight.id)) {
+        VStack(alignment: .leading, spacing: space.standard) {
+            slot airlineHeader {
+                HStack(spacing: space.tight) {
+                    VStack(alignment: .leading, spacing: space.xxs) {
+                        Text(flight.flightNumber).role(flightNumberHeading);
+                        Text(flight.airline).role(rowSubtitleSingle);
+                    }
+                    Spacer();
+                    FlightStatusPill(flight: flight);
+                }
+            }
+            slot routeCodes {
+                HStack(alignment: .top, spacing: space.gutter) {
+                    VStack(alignment: .leading, spacing: space.xxs) {
+                        Text(flight.originCode).role(airportCodeLeading);
+                        Text(flight.originCity).role(rowSubtitleSingle);
+                    }
+                    Spacer();
+                    Icon(icon.plane)
+                        .role(blueIconAccent)
+                        .padding(.top, space.tight);
+                    Spacer();
+                    VStack(alignment: .trailing, spacing: space.xxs) {
+                        Text(flight.destCode).role(airportCodeTrailing);
+                        Text(flight.destCity).role(rowSubtitleTrailing);
+                    }
+                }
+            }
+            slot progressTrack {
+                VStack(alignment: .leading, spacing: space.xs) {
+                    when(flight.isDelayedStatus) {
+                        ProgressView(value: flight.progress).tint(color.statusAmber);
+                    } else {
+                        ProgressView(value: flight.progress).tint(color.statusGreen);
+                    }
+                    HStack(spacing: space.tight) {
+                        Text(flight.countdownLabel).role(telemetryLabel);
+                        Spacer();
+                        Text(flight.durationFormatted).role(telemetryLabel);
+                    }
+                }
+            }
+            slot gateStrip {
+                HStack(spacing: space.gutter) {
+                    VStack(alignment: .leading, spacing: space.xxs) {
+                        Text(FlightsCopy.labelDep).role(telemetryLabel);
+                        Text(flight.depTimeDisplay).role(telemetryValue);
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading);
+                    VStack(alignment: .center, spacing: space.xxs) {
+                        Text(FlightsCopy.labelGate).role(telemetryLabel);
+                        Text(flight.gateAndSeatSummary).role(telemetryValue);
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center);
+                    VStack(alignment: .trailing, spacing: space.xxs) {
+                        Text(FlightsCopy.labelArr).role(telemetryLabel);
+                        Text(flight.arrTimeDisplay).role(telemetryValueTrailing);
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing);
+                }
+                .padding(space.gutter)
+                .background(color.elevated, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous));
+            }
+            slot inboundStrip {
+                VStack(alignment: .leading, spacing: space.xxs) {
+                    HStack(spacing: space.tight) {
+                        Icon(icon.radar).role(greenMicroIcon);
+                        Text(flight.inboundRoute).role(rowTitle);
+                        Spacer();
+                        Icon(icon.chevron).role(rowSubtitleSingle);
+                    }
+                    Text(flight.inboundStatus).role(rowSubtitleSingle);
+                }
+            }
+        }
+        .padding(space.standard)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.card, in: RoundedRectangle(cornerRadius: radius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: radius.card, style: .continuous)
+                .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+        }
+    }
+    .buttonStyle(.plain);
+}
+
+export component FlightBoardRow(flight: FlightRecord, onOpenDetail: effect(String)) requires {
+    slot rowBody;
+} {
+    slot rowBody {
+        Button(action: onOpenDetail(flight.id)) {
+            HStack(spacing: space.gutter) {
+                VStack(alignment: .leading, spacing: space.xxs) {
+                    Text(flight.flightAndDateLabel).role(rowSubtitleSingle);
+                    Text(flight.routePairLabel).role(sectionHeading);
+                    Text(flight.airline).role(rowSubtitleSingle);
+                }
+                Spacer();
+                VStack(alignment: .trailing, spacing: space.xs) {
+                    FlightStatusPill(flight: flight);
+                    Text(flight.depTimeDisplay).role(telemetryValueTrailing);
+                    Text(flight.depGateSummary).role(rowSubtitleTrailing);
+                }
+            }
+            .padding(space.standard)
+            .frame(maxWidth: .infinity, minHeight: hitTarget.tap, alignment: .leading)
+            .background(color.card, in: RoundedRectangle(cornerRadius: radius.tile, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: radius.tile, style: .continuous)
+                    .strokeBorder(color.borderSubtle, lineWidth: raw(1));
+            }
+        }
+        .buttonStyle(.plain);
+    }
+}

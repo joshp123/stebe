@@ -1,0 +1,34 @@
+module SyncUpCard;
+import DesignSystem;
+import SchemaAndWorld;
+
+export component SyncUpThemeCard(syncUp: SyncUp) requires {
+    slot title;
+    slot attendees;
+    slot duration;
+} {
+    VStack(alignment: .leading, spacing: space.section) {
+        slot title {
+            Text(syncUp.displayTitle).role(cardHeadline);
+        }
+        HStack(spacing: space.tight) {
+            slot attendees {
+                Label {
+                    Text(syncUp.attendeeCount, format: .number);
+                } icon: {
+                    Icon(icon.attendees);
+                }
+                .role(cardMeta);
+            }
+            Spacer();
+            slot duration {
+                HStack(spacing: space.xs) {
+                    Text(syncUp.duration, format: .units()).role(cardMeta);
+                    Icon(icon.clock).role(cardMeta);
+                }
+            }
+        }
+    }
+    .foregroundStyle(syncUp.theme.paletteInk)
+    .padding(space.standard);
+}

@@ -1,0 +1,30 @@
+module MeetingTranscriptScreen;
+import DesignSystem;
+import CopyDeck;
+import SchemaAndWorld;
+
+export component MeetingTranscriptView(meeting: Meeting, syncUp: SyncUp) requires {
+    slot attendeesList;
+    slot transcriptBody;
+} {
+    ScrollView {
+        VStack(alignment: .leading, spacing: space.tight) {
+            Divider().padding(.bottom, space.standard);
+            slot attendeesList {
+                Text(SyncCopy.sectionPeople).role(sectionHeading);
+                ForEach(syncUp.attendees) { attendee in
+                    Text(attendee.name).role(rowLabel);
+                }
+            }
+            slot transcriptBody {
+                Text(SyncCopy.transcriptHeading)
+                    .role(sectionHeading)
+                    .padding(.top, space.standard);
+                Text(meeting.transcript).role(rowLabel);
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading);
+    }
+    .padding(space.standard)
+    .navigationTitle(Text(meeting.date, style: .date));
+}

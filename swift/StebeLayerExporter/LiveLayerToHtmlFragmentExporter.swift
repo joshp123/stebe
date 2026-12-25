@@ -331,6 +331,7 @@ public struct ScreenRenderJob {
     public let dynamicTypePreset: RenderDynamicTypePreset
     public let settleDelaySeconds: TimeInterval
     public let captureReferencePng: Bool
+    public let nativeOnly: Bool
     public let viewBuilder: @MainActor () -> AnyView
     public let afterMountHook: (@MainActor (UIWindow) -> Void)?
 
@@ -343,6 +344,7 @@ public struct ScreenRenderJob {
         dynamicTypePreset: RenderDynamicTypePreset = .default,
         settleDelaySeconds: TimeInterval = 0.25,
         captureReferencePng: Bool = true,
+        nativeOnly: Bool = false,
         viewBuilder: @escaping @MainActor () -> AnyView,
         afterMountHook: (@MainActor (UIWindow) -> Void)? = nil
     ) {
@@ -354,6 +356,7 @@ public struct ScreenRenderJob {
         self.dynamicTypePreset = dynamicTypePreset
         self.settleDelaySeconds = settleDelaySeconds
         self.captureReferencePng = captureReferencePng
+        self.nativeOnly = nativeOnly
         self.viewBuilder = viewBuilder
         self.afterMountHook = afterMountHook
     }
@@ -366,6 +369,8 @@ public struct ScreenRenderJob {
         appearances: [RenderAppearanceMode] = [.light, .dark],
         dynamicTypePresets: [RenderDynamicTypePreset] = [.default],
         settleDelaySeconds: TimeInterval = 0.25,
+        captureReferencePng: Bool = true,
+        nativeOnly: Bool = false,
         viewBuilder: @escaping @MainActor () -> AnyView
     ) -> [ScreenRenderJob] {
         var jobs: [ScreenRenderJob] = []
@@ -381,6 +386,8 @@ public struct ScreenRenderJob {
                             appearance: appearance,
                             dynamicTypePreset: dynamicType,
                             settleDelaySeconds: settleDelaySeconds,
+                            captureReferencePng: captureReferencePng,
+                            nativeOnly: nativeOnly,
                             viewBuilder: viewBuilder
                         )
                     )
@@ -661,7 +668,7 @@ public struct StebeNodeAccessibilityMetadata: Sendable {
 
 enum ProtoNumberFormatter {
     static func round2(_ value: Double) -> Double {
-        guard value.isFinite else { return 0 }
+        guard value.isFinite, abs(value) < 1e9 else { return 0 }
         return (value * 100.0).rounded() / 100.0
     }
 
@@ -751,7 +758,106 @@ struct HarvestedViewMetadata {
 
 @MainActor
 enum ViewAndAccessibilityMetadataHarvester {
+    static func topmostPresentedViewController(from root: UIViewController?) -> UIViewController? {
+        guard var current = root?.presentedViewController else { return nil }
+        while let next = current.presentedViewController {
+            current = next
+        }
+        return current
+    }
+
+    static func visibleCompositeWindows(for primaryWindow: UIWindow) -> [UIWindow] {
+        guard let sceneWindows = primaryWindow.windowScene?.windows, !sceneWindows.isEmpty else {
+            return [primaryWindow]
+        }
+        let filtered = sceneWindows.filter { candidate in
+            if candidate === primaryWindow { return true }
+            guard !candidate.isHidden, candidate.alpha > 0.001,
+                  candidate.bounds.width > 1, candidate.bounds.height > 1
+            else { return false }
+            let cls = String(describing: type(of: candidate))
+            if cls.contains("Keyboard") || cls.contains("TextEffects") {
+                return false
+            }
+            if candidate.windowLevel > primaryWindow.windowLevel {
+                return true
+            }
+            if candidate.rootViewController is UIAlertController ||
+                topmostPresentedViewController(from: candidate.rootViewController) != nil
+            {
+                return true
+            }
+            return false
+        }
+        return filtered.sorted { lhs, rhs in
+            if lhs.windowLevel != rhs.windowLevel {
+                return lhs.windowLevel < rhs.windowLevel
+            }
+            if lhs === primaryWindow { return true }
+            if rhs === primaryWindow { return false }
+            return false
+        }
+    }
+
+    static func resolveActivePresentationTarget(
+        for primaryWindow: UIWindow
+    ) -> (activeWindow: UIWindow, foregroundRootView: UIView, isModalPresentation: Bool) {
+        let compositeWindows = visibleCompositeWindows(for: primaryWindow)
+        for overlayWindow in compositeWindows.reversed() where overlayWindow !== primaryWindow {
+            if let topVC = topmostPresentedViewController(from: overlayWindow.rootViewController),
+               let presentedView = topVC.view,
+               !presentedView.isHidden, presentedView.alpha > 0.001,
+               presentedView.bounds.width > 1, presentedView.bounds.height > 1
+            {
+                return (overlayWindow, presentedView, true)
+            }
+            if let rootView = overlayWindow.rootViewController?.view,
+               !rootView.isHidden, rootView.alpha > 0.001,
+               rootView.bounds.width > 1, rootView.bounds.height > 1
+            {
+                return (overlayWindow, rootView, true)
+            }
+            return (overlayWindow, overlayWindow, true)
+        }
+
+        if let topPresented = topmostPresentedViewController(from: primaryWindow.rootViewController),
+           let presentedView = topPresented.view,
+           !presentedView.isHidden, presentedView.alpha > 0.001,
+           presentedView.bounds.width > 1, presentedView.bounds.height > 1
+        {
+            return (primaryWindow, presentedView, true)
+        }
+
+        return (primaryWindow, primaryWindow, false)
+    }
+
+    static func convertRectToPrimaryWindow(
+        _ rect: CGRect,
+        from view: UIView,
+        activeWindow: UIWindow,
+        primaryWindow: UIWindow
+    ) -> CGRect {
+        if activeWindow === primaryWindow {
+            return view.convert(rect, to: primaryWindow)
+        }
+        let inActive = view.convert(rect, to: activeWindow)
+        if abs(activeWindow.bounds.width - primaryWindow.bounds.width) < 1 &&
+           abs(activeWindow.bounds.height - primaryWindow.bounds.height) < 1
+        {
+            return inActive
+        }
+        return activeWindow.convert(inActive, to: primaryWindow)
+    }
+
     static func harvest(from window: UIWindow) -> [HarvestedViewMetadata] {
+        harvest(from: window, in: window, primaryWindow: window)
+    }
+
+    static func harvest(
+        from rootView: UIView,
+        in activeWindow: UIWindow,
+        primaryWindow: UIWindow
+    ) -> [HarvestedViewMetadata] {
         var results: [HarvestedViewMetadata] = []
         var visitedAccessibilityObjects = Set<ObjectIdentifier>()
 
@@ -766,7 +872,7 @@ enum ViewAndAccessibilityMetadataHarvester {
             guard !view.isHidden, view.alpha > 0.001 else { return }
             let viewClassName = String(describing: type(of: view))
             let isInTabBar = insideTabBar || (view is UITabBar) || viewClassName.contains("UITabBar") || viewClassName.contains("PlatterTabBar")
-            let frameInWindow = view.convert(view.bounds, to: window)
+            let frameInWindow = convertRectToPrimaryWindow(view.bounds, from: view, activeWindow: activeWindow, primaryWindow: primaryWindow)
             let parsedMeta = StebeNodeAccessibilityMetadata.parse(fromAccessibilityIdentifier: view.accessibilityIdentifier)
             let isControl = view is UIControl
             let interactive = parsedMeta?.isInteractive ?? (isControl || isInteractiveTraits(view.accessibilityTraits))
@@ -881,7 +987,12 @@ enum ViewAndAccessibilityMetadataHarvester {
                 let interactive = parsedMeta?.isInteractive ?? isInteractiveTraits(traits)
 
                 // Compute window-space frame cleanly.
-                let frameInWindow = resolveAccessibilityFrameInWindow(for: obj, fallbackContainer: containerView, window: window)
+                let frameInWindow = resolveAccessibilityFrameInWindow(
+                    for: obj,
+                    fallbackContainer: containerView,
+                    activeWindow: activeWindow,
+                    primaryWindow: primaryWindow
+                )
 
                 if (parsedMeta != nil || interactive || !label.isEmpty),
                    frameInWindow.width > 0.5, frameInWindow.height > 0.5,
@@ -910,31 +1021,32 @@ enum ViewAndAccessibilityMetadataHarvester {
             }
         }
 
-        walkView(window, insideTabBar: false)
+        walkView(rootView, insideTabBar: false)
         return results
     }
 
     private static func resolveAccessibilityFrameInWindow(
         for element: NSObject,
         fallbackContainer: UIView,
-        window: UIWindow
+        activeWindow: UIWindow,
+        primaryWindow: UIWindow
     ) -> CGRect {
         if let accessElement = element as? UIAccessibilityElement {
             let localRect = accessElement.accessibilityFrameInContainerSpace
             if localRect.width > 0 && localRect.height > 0 {
                 if let containerView = accessElement.accessibilityContainer as? UIView {
-                    return containerView.convert(localRect, to: window)
+                    return convertRectToPrimaryWindow(localRect, from: containerView, activeWindow: activeWindow, primaryWindow: primaryWindow)
                 }
-                return fallbackContainer.convert(localRect, to: window)
+                return convertRectToPrimaryWindow(localRect, from: fallbackContainer, activeWindow: activeWindow, primaryWindow: primaryWindow)
             }
         }
 
         let screenRect = element.accessibilityFrame
         if screenRect.width > 0 && screenRect.height > 0 {
-            let converted = window.convert(screenRect, from: nil)
+            let converted = activeWindow.convert(screenRect, from: nil)
             // On headless Mac Catalyst, accessibilityFrame can already be window-relative
             // or shifted by screen origin; if converted lands cleanly in/near window bounds, use it.
-            let expandedWindow = window.bounds.insetBy(dx: -40, dy: -40)
+            let expandedWindow = primaryWindow.bounds.insetBy(dx: -40, dy: -40)
             if expandedWindow.intersects(converted) {
                 return converted
             }
@@ -2577,12 +2689,37 @@ public struct ExportedScreenFragmentResult {
     public let fragmentHtml: String
     public let elementBoxes: ProtoRenderedScreenElementBoxes
     public let referencePngData: Data?
+    public let referenceImage: UIImage?
     public let missingExpectedTexts: [String]
     public let contentHash: String
     public let vectorTextCount: Int
     public let vectorPathCount: Int
     public let gpuFallbackSliceCount: Int
     public let exportDurationMs: Int
+
+    public init(
+        fragmentHtml: String,
+        elementBoxes: ProtoRenderedScreenElementBoxes,
+        referencePngData: Data?,
+        referenceImage: UIImage? = nil,
+        missingExpectedTexts: [String],
+        contentHash: String,
+        vectorTextCount: Int,
+        vectorPathCount: Int,
+        gpuFallbackSliceCount: Int,
+        exportDurationMs: Int
+    ) {
+        self.fragmentHtml = fragmentHtml
+        self.elementBoxes = elementBoxes
+        self.referencePngData = referencePngData
+        self.referenceImage = referenceImage
+        self.missingExpectedTexts = missingExpectedTexts
+        self.contentHash = contentHash
+        self.vectorTextCount = vectorTextCount
+        self.vectorPathCount = vectorPathCount
+        self.gpuFallbackSliceCount = gpuFallbackSliceCount
+        self.exportDurationMs = exportDurationMs
+    }
 }
 
 @MainActor
@@ -2612,19 +2749,33 @@ public final class LiveLayerToHtmlFragmentExporter {
     /// Exports the live window's UIView/accessibility metadata and CALayer tree into a decoupled
     /// HTML/SVG fragment, ground-truth reference PNG, and matching `RenderedScreenElementBoxes` model,
     /// using lossless CoreText UTF-8 text capture and a hard Character Parity Gate.
+    /// When `job.nativeOnly == true`, skips HTML/SVG synthesis and DOM parity checks completely,
+    /// emitting a crisp 2x native composited PNG and foreground-only `elementBoxes`.
     public func export(
         window: UIWindow,
         job: ScreenRenderJob,
         expectedSourceTexts: [String] = []
     ) -> ExportedScreenFragmentResult {
+        if job.nativeOnly {
+            return exportNativeOnly(window: window, job: job)
+        }
+
         let startTime = Date()
         let pixelScale = CGFloat(job.deviceProfile.pixelScale)
 
         // Ensure all layers render at the exact target iPhone pixel scale.
         prepareLayerScales(window.layer, scale: pixelScale)
 
-        // 1. Harvest UIView + SwiftUI accessibility tree metadata & exact window-space boxes.
-        let harvestedMetadata = ViewAndAccessibilityMetadataHarvester.harvest(from: window)
+        let activeTarget = ViewAndAccessibilityMetadataHarvester.resolveActivePresentationTarget(for: window)
+        let activeForegroundRootLayer = activeTarget.foregroundRootView.layer
+
+        // 1. Harvest UIView + SwiftUI accessibility tree metadata & exact window-space boxes
+        //    strictly from the active foreground presentation root (never mixing dimmed background behind modals).
+        let harvestedMetadata = ViewAndAccessibilityMetadataHarvester.harvest(
+            from: activeTarget.foregroundRootView,
+            in: activeTarget.activeWindow,
+            primaryWindow: window
+        )
 
         // Build deterministic short prefix so SVG <defs> IDs never collide across fragments mounted in one DOM.
         let prefixHash = SHA256.hash(data: Data(job.artifactStem.utf8))
@@ -2646,15 +2797,7 @@ public final class LiveLayerToHtmlFragmentExporter {
         var cachedWindowSnapshot: CGImage?
         func obtainWindowSnapshot() -> CGImage? {
             if let cachedWindowSnapshot { return cachedWindowSnapshot }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = pixelScale
-            format.opaque = false
-            let image = UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { ctx in
-                if !window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) {
-                    window.layer.render(in: ctx.cgContext)
-                }
-            }
-            cachedWindowSnapshot = image.cgImage
+            cachedWindowSnapshot = compositeNativeWindowsImage(primaryWindow: window, scale: pixelScale)?.cgImage
             return cachedWindowSnapshot
         }
 
@@ -3858,8 +4001,18 @@ public final class LiveLayerToHtmlFragmentExporter {
                 fallbackAccessibleText = ""
             }
 
+            let isInActiveForegroundSubtree: Bool = {
+                if !activeTarget.isModalPresentation { return true }
+                var cur: CALayer? = layer
+                while let l = cur {
+                    if l === activeForegroundRootLayer { return true }
+                    cur = l.superlayer
+                }
+                return false
+            }()
+
             let resolvedText = matchedHarvested?.uiLabelText ?? (combinedPdfText.isEmpty ? fallbackAccessibleText : combinedPdfText)
-            let shouldRecordBox = !isRoot && (
+            let shouldRecordBox = !isRoot && isInActiveForegroundSubtree && (
                 matchedHarvested?.metadata != nil
                 || !resolvedText.isEmpty
                 || (matchedHarvested?.isInteractive ?? false)
@@ -3896,6 +4049,7 @@ public final class LiveLayerToHtmlFragmentExporter {
                     }
                 } else {
                     dataAttrs += " data-stebe-node-id=\"\(ProtoNumberFormatter.htmlEscape(nodeId))\""
+                    #if !STEBE_NATIVE_STORYBOARD_ONLY
                     // Automatic copy provenance lookup via EditableCopyRuntimeStore (covers native `Text(copy)`
                     // and UIKit-hosted labels like UISegmentedControl / UINavigationBar / UITabBar with zero wrappers!).
                     if let copyProvenance = EditableCopyRuntimeStore.shared.lookupProvenance(forRenderedText: resolvedText) {
@@ -3910,6 +4064,11 @@ public final class LiveLayerToHtmlFragmentExporter {
                     } else if !resolvedText.isEmpty {
                         dataAttrs += " data-text-source=\"scenario_data\""
                     }
+                    #else
+                    if !resolvedText.isEmpty {
+                        dataAttrs += " data-text-source=\"scenario_data\""
+                    }
+                    #endif
                 }
 
                 let fontSizePt: Double
@@ -3951,9 +4110,13 @@ public final class LiveLayerToHtmlFragmentExporter {
                     isTruncated = false
                 }
 
+                #if !STEBE_NATIVE_STORYBOARD_ONLY
                 let inferredCopy = (meta?.copyKey.isEmpty == false)
                     ? nil
                     : EditableCopyRuntimeStore.shared.lookupProvenance(forRenderedText: resolvedText)
+                #else
+                let inferredCopy: (key: String, sourceFile: String, sourceLine: Int)? = nil
+                #endif
                 let resolvedCopyKey = (meta?.copyKey.isEmpty == false) ? meta!.copyKey : (inferredCopy?.key ?? "")
 
                 let sourceLocation: ProtoSourceCodeLocation?
@@ -4381,6 +4544,443 @@ public final class LiveLayerToHtmlFragmentExporter {
             vectorTextCount: vectorTextCount,
             vectorPathCount: vectorPathCount,
             gpuFallbackSliceCount: gpuFallbackSliceCount,
+            exportDurationMs: elapsedMs
+        )
+    }
+
+    private func compositeNativeWindowsImage(primaryWindow: UIWindow, scale: CGFloat) -> UIImage? {
+        let windows = ViewAndAccessibilityMetadataHarvester.visibleCompositeWindows(for: primaryWindow)
+        for w in windows {
+            prepareLayerScales(w.layer, scale: scale)
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: primaryWindow.bounds.size, format: format).image { ctx in
+            for w in windows {
+                let drawRect: CGRect
+                if w === primaryWindow {
+                    drawRect = primaryWindow.bounds
+                } else if abs(w.bounds.width - primaryWindow.bounds.width) < 1 &&
+                          abs(w.bounds.height - primaryWindow.bounds.height) < 1
+                {
+                    drawRect = primaryWindow.bounds
+                } else {
+                    drawRect = w.convert(w.bounds, to: primaryWindow)
+                }
+                if !w.drawHierarchy(in: drawRect, afterScreenUpdates: true) {
+                    ctx.cgContext.saveGState()
+                    ctx.cgContext.translateBy(x: drawRect.minX, y: drawRect.minY)
+                    w.layer.render(in: ctx.cgContext)
+                    ctx.cgContext.restoreGState()
+                }
+            }
+        }
+    }
+
+    private func exportNativeOnly(
+        window: UIWindow,
+        job: ScreenRenderJob
+    ) -> ExportedScreenFragmentResult {
+        let startTime = Date()
+        let nativeCaptureScale: CGFloat = 2.0
+        let pixelScale = CGFloat(job.deviceProfile.pixelScale)
+
+        let activeTarget = ViewAndAccessibilityMetadataHarvester.resolveActivePresentationTarget(for: window)
+        let activeWindow = activeTarget.activeWindow
+        let foregroundRootView = activeTarget.foregroundRootView
+
+        // Capture real native composited UIImage at crisp 2x scale across all visible scene windows
+        // (including `.sheet` modals and `UIAlertController` alerts living in separate presentation windows).
+        // PNG compression and SHA-256 hashing are deferred off the MainActor to a concurrent I/O queue.
+        let referenceImage: UIImage? = job.captureReferencePng
+            ? compositeNativeWindowsImage(primaryWindow: window, scale: nativeCaptureScale)
+            : nil
+
+        // Harvest UIView + SwiftUI accessibility tree strictly from the active foreground presentation subtree
+        // (never mixing dimmed background elements behind a sheet or alert).
+        let harvestedMetadata = ViewAndAccessibilityMetadataHarvester.harvest(
+            from: foregroundRootView,
+            in: activeWindow,
+            primaryWindow: window
+        )
+
+        var directLayerMetadataMap: [ObjectIdentifier: Int] = [:]
+        for (idx, item) in harvestedMetadata.enumerated() {
+            if let layerId = item.layerIdentifier, directLayerMetadataMap[layerId] == nil || item.metadata != nil {
+                directLayerMetadataMap[layerId] = idx
+            }
+        }
+
+        func convertLayerRectToPrimaryWindow(_ layer: CALayer) -> CGRect {
+            let inActive = layer.convert(layer.bounds, to: activeWindow.layer)
+            if activeWindow === window {
+                return inActive
+            }
+            if abs(activeWindow.bounds.width - window.bounds.width) < 1 &&
+               abs(activeWindow.bounds.height - window.bounds.height) < 1
+            {
+                return inActive
+            }
+            return activeWindow.convert(inActive, to: window)
+        }
+
+        func classifyHorizontalAlignment(framePt: CGRect) -> String {
+            let screenW = CGFloat(job.deviceProfile.logicalWidthPt)
+            if framePt.width >= screenW * 0.92 && framePt.minX <= 8.0 {
+                return "full_bleed"
+            }
+            let centerOffset = abs(framePt.midX - screenW / 2.0)
+            if centerOffset <= 4.0 && framePt.minX > 24.0 {
+                return "center"
+            }
+            let trailingGap = screenW - framePt.maxX
+            if trailingGap < framePt.minX - 12.0 && framePt.minX > screenW * 0.35 {
+                return "trailing"
+            }
+            return "leading"
+        }
+
+        var emittedElementBoxes: [ProtoRenderedElementBox] = []
+        var emittedTextRects: [CGRect] = []
+        var consumedHarvestedIndices = Set<Int>()
+        var autoNodeCounter = 0
+
+        func nextNodeId(_ explicit: String?) -> String {
+            if let explicit, !explicit.isEmpty { return explicit }
+            autoNodeCounter += 1
+            return "layer-\(autoNodeCounter)"
+        }
+
+        func matchHarvestedForRect(
+            _ layer: CALayer,
+            windowFramePt: CGRect,
+            hasText: Bool,
+            extractedText: String
+        ) -> (index: Int, item: HarvestedViewMetadata)? {
+            let layerId = ObjectIdentifier(layer)
+            if let directIdx = directLayerMetadataMap[layerId], !consumedHarvestedIndices.contains(directIdx) {
+                let item = harvestedMetadata[directIdx]
+                if item.metadata != nil || item.uiLabelText != nil || item.isInteractive || item.isImageOnly {
+                    return (directIdx, item)
+                }
+            }
+            var bestIdx: Int?
+            var bestScore: Double = 0
+            let layerArea = max(1.0, Double(windowFramePt.width * windowFramePt.height))
+            let trimmedExtracted = extractedText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            for (idx, item) in harvestedMetadata.enumerated() {
+                if consumedHarvestedIndices.contains(idx) { continue }
+                let targetRect = item.frameInWindowPt
+                let inter = windowFramePt.intersection(targetRect)
+                guard !inter.isNull, inter.width > 0.5, inter.height > 0.5 else { continue }
+                let interArea = Double(inter.width * inter.height)
+                let targetArea = max(1.0, Double(targetRect.width * targetRect.height))
+                let iou = interArea / max(1.0, layerArea + targetArea - interArea)
+                let containment = interArea / layerArea
+                var score = iou
+                if hasText {
+                    let accLabel = (item.uiLabelText ?? item.accessibilityLabel).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedExtracted.isEmpty && !accLabel.isEmpty &&
+                        (accLabel == trimmedExtracted || accLabel.contains(trimmedExtracted) || trimmedExtracted.contains(accLabel))
+                        && containment >= 0.70
+                    {
+                        score = max(score, 0.85 + iou * 0.15)
+                    }
+                }
+                if score > bestScore && score >= 0.50 {
+                    bestScore = score
+                    bestIdx = idx
+                }
+            }
+            if let bestIdx {
+                return (bestIdx, harvestedMetadata[bestIdx])
+            }
+            return nil
+        }
+
+        func walkNativeLayer(_ layer: CALayer, isRoot: Bool, parentNodeId: String) {
+            guard !layer.isHidden, layer.opacity > 0.001, layer.bounds.width > 0.5, layer.bounds.height > 0.5 else {
+                return
+            }
+            let windowFramePt = convertLayerRectToPrimaryWindow(layer)
+            let layerClassName = String(describing: type(of: layer))
+            let delegateClassName = layer.delegate.map { String(describing: type(of: $0)) } ?? ""
+
+            if !isRoot && (
+                windowFramePt.maxX < -1000
+                || windowFramePt.maxY < -1000
+                || layerClassName.contains("ScrollPocket")
+                || layerClassName.contains("EdgeEffect")
+                || delegateClassName.contains("ScrollPocket")
+                || delegateClassName.contains("EdgeEffect")
+                || delegateClassName == "UISDFBackdropView"
+                || delegateClassName == "UISDFView"
+            ) {
+                return
+            }
+
+            var resolvedText = ""
+            var fontSizePt: Double = 0
+            var intrinsicWidthPt: Double = Double(windowFramePt.width)
+            var isTruncated = false
+            var reportedBoxRect = windowFramePt
+
+            if let label = layer.delegate as? UILabel {
+                let text = (label.text ?? label.attributedText?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    resolvedText = text
+                    let font = label.font ?? UIFont.systemFont(ofSize: 17)
+                    fontSizePt = Double(font.pointSize)
+                    let unconstrained = (text as NSString).size(withAttributes: [.font: font])
+                    intrinsicWidthPt = Double(ceil(unconstrained.width))
+                    if label.numberOfLines == 1 {
+                        isTruncated = Double(unconstrained.width) > Double(label.bounds.width) + 1.0
+                    } else if label.numberOfLines > 1 {
+                        let fitted = label.sizeThatFits(CGSize(width: max(1, label.bounds.width), height: .greatestFiniteMagnitude))
+                        isTruncated = fitted.height > label.bounds.height + 1.0
+                    }
+                }
+            } else if layerClassName == "CGDrawingLayer",
+                      class_getMethodImplementation(type(of: layer), #selector(CALayer.draw(in:)))
+                      != class_getMethodImplementation(CALayer.self, #selector(CALayer.draw(in:)))
+            {
+                // Fast path: match tight UIKit/SwiftUI accessibility text first to avoid spinning up a
+                // full UIGraphicsPDFRenderer for every SwiftUI text layer on every screen.
+                var fastMatchedText = ""
+                var fastFontPt: Double = 0
+                var fastTruncated = false
+                var fastScore: Double = 0
+                let layerArea = max(1.0, Double(windowFramePt.width * windowFramePt.height))
+                for item in harvestedMetadata {
+                    let cand = (item.uiLabelText?.isEmpty == false ? item.uiLabelText! : item.accessibilityLabel)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !cand.isEmpty else { continue }
+                    if item.isInteractive && item.uiLabelText == nil &&
+                        (item.frameInWindowPt.height > windowFramePt.height * 1.4 || item.frameInWindowPt.width > windowFramePt.width * 1.4)
+                    {
+                        continue
+                    }
+                    let inter = windowFramePt.intersection(item.frameInWindowPt)
+                    guard !inter.isNull, !inter.isEmpty else { continue }
+                    let interArea = Double(inter.width * inter.height)
+                    let unionArea = layerArea + Double(item.frameInWindowPt.width * item.frameInWindowPt.height) - interArea
+                    let iou = interArea / max(1.0, unionArea)
+                    if iou >= 0.58 && iou > fastScore {
+                        fastScore = iou
+                        fastMatchedText = cand
+                        fastFontPt = item.uiLabelFontSizePt
+                        fastTruncated = item.uiLabelIsTruncated
+                    }
+                }
+                if !fastMatchedText.isEmpty {
+                    resolvedText = fastMatchedText
+                    fontSizePt = fastFontPt > 0 ? fastFontPt : ProtoNumberFormatter.round2(Double(min(windowFramePt.height * 0.78, 34.0)))
+                    isTruncated = fastTruncated || resolvedText.hasSuffix("…")
+                    intrinsicWidthPt = Double(reportedBoxRect.width)
+                } else {
+                    let pdfRect = CGRect(x: 0, y: 0, width: layer.bounds.width * pixelScale, height: layer.bounds.height * pixelScale)
+                    CoreTextCaptureBridge.beginCapture(layerHeightPx: pdfRect.height, pixelScale: pixelScale)
+                    let pdfRenderer = UIGraphicsPDFRenderer(bounds: pdfRect)
+                    let drawTraits = UITraitCollection(userInterfaceStyle: job.appearance.uiInterfaceStyle)
+                    _ = pdfRenderer.pdfData { ctx in
+                        drawTraits.performAsCurrent {
+                            ctx.beginPage()
+                            ctx.cgContext.scaleBy(x: pixelScale, y: pixelScale)
+                            UIGraphicsPushContext(ctx.cgContext)
+                            ctx.cgContext.translateBy(x: -layer.bounds.minX, y: -layer.bounds.minY)
+                            layer.draw(in: ctx.cgContext)
+                            UIGraphicsPopContext()
+                        }
+                    }
+                    let rawRuns = CoreTextCaptureBridge.endCapture()
+                    if !rawRuns.isEmpty {
+                        let directRuns = rawRuns.filter { $0.hasText && !$0.text.isEmpty && !($0.truncated && $0.text == "…") }
+                        if !directRuns.isEmpty {
+                            resolvedText = directRuns.reduce(into: "") { acc, run in
+                                if acc.isEmpty {
+                                    acc = run.text
+                                } else if acc.last?.isWhitespace == true || run.text.first?.isWhitespace == true {
+                                    acc += run.text
+                                } else {
+                                    acc += " " + run.text
+                                }
+                            }.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                        if let first = rawRuns.first {
+                            fontSizePt = ProtoNumberFormatter.round2(first.fontSizePx / Double(max(1.0, pixelScale)))
+                            let minGlyphXPt = CGFloat(rawRuns.map { $0.xPx }.min() ?? 0) / max(1.0, pixelScale)
+                            if minGlyphXPt > 0.5 && minGlyphXPt < 8.0 {
+                                reportedBoxRect.origin.x += minGlyphXPt
+                                reportedBoxRect.size.width = max(0, reportedBoxRect.size.width - minGlyphXPt)
+                            }
+                        }
+                        isTruncated = rawRuns.contains(where: { $0.truncated }) || resolvedText.hasSuffix("…")
+                        intrinsicWidthPt = Double(reportedBoxRect.width)
+                    }
+                }
+            }
+
+            let hasText = !resolvedText.isEmpty
+            let matched = !isRoot ? matchHarvestedForRect(layer, windowFramePt: windowFramePt, hasText: hasText, extractedText: resolvedText) : nil
+            if let matched {
+                consumedHarvestedIndices.insert(matched.index)
+            }
+            let matchedItem = matched?.item
+            let meta = matchedItem?.metadata
+            if resolvedText.isEmpty, let matchedItem, matchedItem.isInteractive {
+                let fallbackLabel = (matchedItem.uiLabelText?.isEmpty == false ? matchedItem.uiLabelText! : matchedItem.accessibilityLabel)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !fallbackLabel.isEmpty {
+                    resolvedText = fallbackLabel
+                }
+            }
+            let effectiveHasText = !resolvedText.isEmpty
+
+            let isDivider = !isRoot && !effectiveHasText && windowFramePt.height > 0 && windowFramePt.height <= 1.5 && windowFramePt.width >= 120
+            let isIcon = !isRoot && !effectiveHasText && (
+                (layer.delegate is UIImageView)
+                || (matchedItem?.isImageOnly == true)
+                || (layer.contents != nil && windowFramePt.width >= 10 && windowFramePt.width <= 44 && windowFramePt.height >= 10 && windowFramePt.height <= 44)
+            )
+            let isInteractive = matchedItem?.isInteractive ?? (layer.delegate is UIControl)
+
+            var currentNodeIdForChildren = parentNodeId
+            if !isRoot && (effectiveHasText || isDivider || isIcon || isInteractive || meta != nil) {
+                let nodeId = nextNodeId(meta?.nodeId)
+                currentNodeIdForChildren = nodeId
+
+                let interactiveTargetRect = matchedItem?.frameInWindowPt ?? reportedBoxRect
+                let isInnerTextOfLargerInteractiveControl = hasText
+                    && isInteractive
+                    && interactiveTargetRect.height > reportedBoxRect.height + 8.0
+                    && interactiveTargetRect.width >= 43.5
+                    && interactiveTargetRect.height >= 43.5
+
+                let componentName = (meta?.swiftComponentName.isEmpty == false)
+                    ? meta!.swiftComponentName
+                    : ((matchedItem?.uiViewClassName.isEmpty == false) ? matchedItem!.uiViewClassName : layerClassName)
+
+                let visualOrigin = (layer.delegate is UILabel || layer.delegate is UIControl)
+                    ? "ELEMENT_VISUAL_ORIGIN_NATIVE_APPLE_CONTROL"
+                    : (meta?.visualOrigin ?? "ELEMENT_VISUAL_ORIGIN_SCREEN_LOCAL_COMPOSITION")
+
+                let textSourceKind = effectiveHasText
+                    ? (meta?.textSourceKind ?? "ELEMENT_TEXT_SOURCE_KIND_SCENARIO_DATA")
+                    : "ELEMENT_TEXT_SOURCE_KIND_UNSPECIFIED"
+
+                let sourceLocation: ProtoSourceCodeLocation? = {
+                    guard let meta, (!meta.sourceFile.isEmpty || meta.sourceLine > 0) else { return nil }
+                    return ProtoSourceCodeLocation(
+                        relativeFilePath: meta.sourceFile,
+                        startLine: meta.sourceLine,
+                        startColumn: meta.sourceColumn,
+                        endLine: meta.endLine,
+                        endColumn: meta.endColumn
+                    )
+                }()
+
+                emittedElementBoxes.append(
+                    ProtoRenderedElementBox(
+                        node_id: nodeId,
+                        parent_node_id: (meta?.parentNodeId.isEmpty == false) ? meta!.parentNodeId : parentNodeId,
+                        frame_pt: ProtoRectPoints(rect: reportedBoxRect),
+                        swift_component_name: componentName,
+                        visual_origin: visualOrigin,
+                        text_source_kind: textSourceKind,
+                        copy_key: meta?.copyKey ?? "",
+                        rendered_text: resolvedText,
+                        intrinsic_text_width_pt: ProtoNumberFormatter.round2(intrinsicWidthPt),
+                        is_text_truncated: isTruncated,
+                        corner_radius_pt: ProtoNumberFormatter.round2(Double(layer.cornerRadius)),
+                        font_size_pt: ProtoNumberFormatter.round2(fontSizePt),
+                        is_interactive: isInnerTextOfLargerInteractiveControl ? false : isInteractive,
+                        horizontal_alignment_mode: classifyHorizontalAlignment(framePt: reportedBoxRect),
+                        design_token_names: meta?.designTokenNames ?? [],
+                        source_location: sourceLocation
+                    )
+                )
+                if hasText {
+                    emittedTextRects.append(reportedBoxRect)
+                }
+            }
+
+            let visibleSublayers = (layer.sublayers ?? [])
+                .filter { !$0.isHidden && $0.opacity > 0.001 && $0.bounds.width > 0.5 && $0.bounds.height > 0.5 }
+                .sorted { $0.zPosition < $1.zPosition }
+            for sub in visibleSublayers {
+                walkNativeLayer(sub, isRoot: false, parentNodeId: currentNodeIdForChildren)
+            }
+        }
+
+        walkNativeLayer(foregroundRootView.layer, isRoot: true, parentNodeId: "")
+
+        // Emit unconsumed interactive accessibility controls (e.g. SwiftUI Buttons / NavigationLinks / alert actions)
+        // strictly from the foreground subtree so hit-target checks and canvas hotspots stay accurate without
+        // duplicating inner text labels as overlapping text boxes.
+        for (idx, item) in harvestedMetadata.enumerated() where !consumedHarvestedIndices.contains(idx) {
+            guard item.isInteractive || item.metadata != nil else { continue }
+            let framePt = item.frameInWindowPt
+            guard framePt.width > 1, framePt.height > 1,
+                  framePt.maxX >= 0, framePt.minX <= window.bounds.width,
+                  framePt.maxY >= 0, framePt.minY <= window.bounds.height
+            else { continue }
+
+            let overlapsEmittedText = emittedTextRects.contains { r in
+                let inter = r.intersection(framePt)
+                return !inter.isNull && inter.width > 4 && inter.height > 4
+            }
+            let boxText = overlapsEmittedText
+                ? ""
+                : (item.uiLabelText ?? item.accessibilityLabel).trimmingCharacters(in: .whitespacesAndNewlines)
+            let nodeId = nextNodeId(item.metadata?.nodeId)
+            emittedElementBoxes.append(
+                ProtoRenderedElementBox(
+                    node_id: nodeId,
+                    parent_node_id: item.metadata?.parentNodeId ?? "",
+                    frame_pt: ProtoRectPoints(rect: framePt),
+                    swift_component_name: item.metadata?.swiftComponentName.isEmpty == false ? item.metadata!.swiftComponentName : item.uiViewClassName,
+                    visual_origin: item.metadata?.visualOrigin ?? "ELEMENT_VISUAL_ORIGIN_NATIVE_APPLE_CONTROL",
+                    text_source_kind: boxText.isEmpty ? "ELEMENT_TEXT_SOURCE_KIND_UNSPECIFIED" : "ELEMENT_TEXT_SOURCE_KIND_SCENARIO_DATA",
+                    copy_key: item.metadata?.copyKey ?? "",
+                    rendered_text: boxText,
+                    intrinsic_text_width_pt: ProtoNumberFormatter.round2(item.uiLabelIntrinsicWidthPt),
+                    is_text_truncated: item.uiLabelIsTruncated,
+                    corner_radius_pt: 0,
+                    font_size_pt: ProtoNumberFormatter.round2(item.uiLabelFontSizePt),
+                    is_interactive: item.isInteractive,
+                    horizontal_alignment_mode: classifyHorizontalAlignment(framePt: framePt),
+                    design_token_names: item.metadata?.designTokenNames ?? [],
+                    source_location: nil
+                )
+            )
+        }
+
+        let elementBoxes = ProtoRenderedScreenElementBoxes(
+            screen_site_id: job.screenSiteId,
+            state_id: job.stateId,
+            device_profile_id: job.deviceProfile.profileId,
+            appearance: job.appearance.rawValue,
+            dynamic_type_size: job.dynamicTypePreset.rawValue,
+            scenario_id: job.scenarioId,
+            logical_width_pt: job.deviceProfile.logicalWidthPt,
+            logical_height_pt: job.deviceProfile.logicalHeightPt,
+            elements: emittedElementBoxes
+        )
+
+        let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
+
+        return ExportedScreenFragmentResult(
+            fragmentHtml: "",
+            elementBoxes: elementBoxes,
+            referencePngData: nil,
+            referenceImage: referenceImage,
+            missingExpectedTexts: [],
+            contentHash: "",
+            vectorTextCount: 0,
+            vectorPathCount: 0,
+            gpuFallbackSliceCount: 0,
             exportDurationMs: elapsedMs
         )
     }

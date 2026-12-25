@@ -1,0 +1,282 @@
+namespace stebe
+
+// Emits a compact nonisolated identity key for ActiveSheet.id and an export-only
+// (#if STEBE_EXPORT_HOST) compiler-derived state reporter so Stebe's preview exporter
+// reads the exact active screen, route, sheet, alert, and record ID without injecting
+// any inspection code or payloads into the shipped application binary.
+
+pub fn emit_flow_state_reporter(
+    f: FlowDecl,
+    root_states: Vec<StateDecl>,
+    route_states: Vec<StateDecl>,
+    sheet_acts: Vec<ActionDecl>,
+    mut out: str,
+) {
+    let fname = f.name.text
+    out.push("    nonisolated private static func stebeKey<T>(_ value: T) -> String {\n")
+    out.push("        if let s = value as? String { return s }\n")
+    out.push("        if let ident = value as? any Identifiable { return String(describing: ident.id) }\n")
+    out.push("        let raw = String(describing: value)\n")
+    out.push("        var h: UInt64 = 0xcbf29ce484222325\n")
+    out.push("        for b in raw.utf8 { h ^= UInt64(b); h &*= 0x100000001b3 }\n")
+    out.push("        return String(format: \"%08llx\", h & 0xffffffff)\n")
+    out.push("    }\n")
+    out.push("    #if STEBE_EXPORT_HOST\n")
+    out.push("    private var stebeCompiledScreenState: [String: String] {\n")
+    for al in f.alerts {
+        let an = al.name.text
+        if al.param_ty.is_empty() {
+            out.push("        if alert_$an {\n")
+            out.push("            return [\"flow\": \"$fname\", \"screenType\": \"$fname.$an\", \"stateId\": \"$an\", \"title\": \"$an\", \"kind\": \"modal_sheet\"]\n")
+            out.push("        }\n")
+        } else {
+            out.push("        if let v = alert_$an {\n")
+            out.push("            return [\"flow\": \"$fname\", \"screenType\": \"$fname.$an\", \"stateId\": \"$an-\\(Self.stebeKey(v))\", \"title\": \"$an\", \"kind\": \"modal_sheet\"]\n")
+            out.push("        }\n")
+        }
+    }
+    if !sheet_acts.is_empty() {
+        out.push("        if let sheet = activeSheet {\n            switch sheet {\n")
+        for sa in sheet_acts {
+            let .Some(sh) = sa.present_sheet else { continue }
+            let sn = sa.name.text
+            if sa.param_ty.is_empty() {
+                out.push("            case .${swift_ident(sn)}:\n")
+                out.push("                return [\"flow\": \"$fname\", \"screenType\": \"${sh.text}\", \"stateId\": \"$sn\", \"title\": \"${sh.text}\", \"kind\": \"modal_sheet\"]\n")
+            } else {
+                out.push("            case .${swift_ident(sn)}(let v):\n")
+                out.push("                return [\"flow\": \"$fname\", \"screenType\": \"${sh.text}\", \"stateId\": \"$sn-\\(Self.stebeKey(v))\", \"title\": \"${sh.text}\", \"kind\": \"modal_sheet\"]\n")
+            }
+        }
+        out.push("            }\n        }\n")
+    }
+    if !route_states.is_empty() {
+        out.push("        if let top = path.last {\n            switch top {\n")
+        for rs in route_states {
+            let rn = rs.name.text
+            if rs.param_ty.is_empty() {
+                out.push("            case .${swift_ident(rn)}:\n")
+                out.push("                return [\"flow\": \"$fname\", \"screenType\": \"$fname.$rn\", \"stateId\": \"$rn\", \"title\": \"$rn\", \"kind\": \"pushed_detail\"]\n")
+            } else {
+                out.push("            case .${swift_ident(rn)}(let v):\n")
+                out.push("                return [\"flow\": \"$fname\", \"screenType\": \"$fname.$rn\", \"stateId\": \"$rn-\\(Self.stebeKey(v))\", \"title\": \"$rn\", \"kind\": \"pushed_detail\"]\n")
+            }
+        }
+        out.push("            }\n        }\n")
+    }
+    out.push("        switch machine.phase {\n")
+    for rs in root_states {
+        let sn = rs.name.text
+        if rs.param_ty.is_empty() {
+            out.push("        case .${swift_ident(sn)}:\n")
+            out.push("            return [\"flow\": \"$fname\", \"screenType\": \"$fname.$sn\", \"stateId\": \"$sn\", \"title\": \"$sn\", \"kind\": \"root_screen\"]\n")
+        } else {
+            out.push("        case .${swift_ident(sn)}(let v):\n")
+            out.push("            return [\"flow\": \"$fname\", \"screenType\": \"$fname.$sn\", \"stateId\": \"$sn-\\(Self.stebeKey(v))\", \"title\": \"$sn\", \"kind\": \"root_screen\"]\n")
+        }
+    }
+    out.push("        }\n    }\n")
+    out.push("    private func stebePublishCompiledState() {\n")
+    out.push("        Thread.current.threadDictionary[\"stebe.compiled.screen\"] = stebeCompiledScreenState\n")
+    out.push("    }\n")
+    out.push("    #endif\n")
+}
+
+pub fn emit_flow_active_sheet_decl(fname: str, sheet_acts: Vec<ActionDecl>, export_vis: str, mut out: str) {
+    if sheet_acts.is_empty() { return }
+    out.push("    #if STEBE_EXPORT_HOST\n")
+    emit_active_sheet_body(fname, sheet_acts, export_vis, mut out)
+    out.push("    #else\n")
+    emit_active_sheet_body(fname, sheet_acts, "private ", mut out)
+    out.push("    #endif\n")
+}
+
+priv fn emit_active_sheet_body(fname: str, sheet_acts: Vec<ActionDecl>, vis: str, mut out: str) {
+    let id_vis = if vis == "private " { "" } else { vis.clone() }
+    out.push("    ${vis}enum ActiveSheet: Identifiable {\n")
+    for sa in sheet_acts {
+        if sa.param_ty.is_empty() { out.push("        case ${swift_ident(sa.name.text)}\n") }
+        else { out.push("        case ${swift_ident(sa.name.text)}(${sa.param_ty})\n") }
+    }
+    out.push("        ${id_vis}var id: String {\n            switch self {\n")
+    for sa in sheet_acts {
+        if sa.param_ty.is_empty() { out.push("            case .${swift_ident(sa.name.text)}: return \"${sa.name.text}\"\n") }
+        else { out.push("            case .${swift_ident(sa.name.text)}(let v): return \"${sa.name.text}-\\(${fname}.stebeKey(v))\"\n") }
+    }
+    out.push("            }\n        }\n    }\n")
+}
+
+pub fn emit_flow_export_modal_fields(f: FlowDecl, has_sheets: bool, mut out: str) {
+    if !has_sheets && f.alerts.is_empty() { return }
+    out.push("    #if STEBE_EXPORT_HOST\n")
+    if has_sheets { out.push("    private let stebeInitialSheet: ActiveSheet?\n") }
+    for al in f.alerts {
+        if al.param_ty.is_empty() { out.push("    private let stebeInitialAlert_${al.name.text}: Bool\n") }
+        else { out.push("    private let stebeInitialAlert_${al.name.text}: ${al.param_ty}?\n") }
+    }
+    out.push("    @State private var stebeDidApplyInitialModal: Bool = false\n")
+    out.push("    #endif\n")
+}
+
+pub fn emit_flow_inits(
+    f: FlowDecl,
+    init_params: Vec<str>,
+    route_states: Vec<StateDecl>,
+    sheet_acts: Vec<ActionDecl>,
+    mut out: str,
+) {
+    let has_routes = !route_states.is_empty()
+    let has_sheets = !sheet_acts.is_empty()
+    let has_modals = has_sheets || !f.alerts.is_empty()
+    if !has_modals {
+        emit_single_flow_init(f, init_params, has_routes, false, false, mut out)
+        emit_throwing_request_init_if_eligible(f, has_routes, false, false, mut out)
+        return
+    }
+    let export_params = init_params.clone()
+    if has_sheets { export_params.push("initialSheet: ActiveSheet? = nil") }
+    for al in f.alerts {
+        if al.param_ty.is_empty() { export_params.push("initialAlert_${al.name.text}: Bool = false") }
+        else { export_params.push("initialAlert_${al.name.text}: ${al.param_ty}? = nil") }
+    }
+    out.push("    #if STEBE_EXPORT_HOST\n")
+    emit_single_flow_init(f, export_params, has_routes, true, has_sheets, mut out)
+    emit_throwing_request_init_if_eligible(f, has_routes, true, has_sheets, mut out)
+    out.push("    #else\n")
+    emit_single_flow_init(f, init_params, has_routes, false, false, mut out)
+    emit_throwing_request_init_if_eligible(f, has_routes, false, false, mut out)
+    out.push("    #endif\n")
+}
+
+priv fn simple_throwing_req_cases(req: RequestDecl) -> Option<(str, str)> {
+    if req.fails_cases.len() != 1 || req.arms.len() != 2 { return .None }
+    let fail_name = req.fails_cases[0].text.clone()
+    let ok_name = ""
+    let has_fail = false
+    for arm in req.arms {
+        if !arm.param_ty.is_empty() { return .None }
+        if arm.case_name.text == fail_name { has_fail = true }
+        else { ok_name = arm.case_name.text.clone() }
+    }
+    if has_fail && !ok_name.is_empty() { return .Some((move ok_name, move fail_name)) }
+    .None
+}
+
+priv fn emit_throwing_request_init_if_eligible(
+    f: FlowDecl,
+    has_routes: bool,
+    with_modals: bool,
+    has_sheets: bool,
+    mut out: str,
+) {
+    if f.requests.is_empty() { return }
+    let pairs = Vec.new<(str, str)>()
+    for req in f.requests {
+        let .Some(p) = simple_throwing_req_cases(req) else { return }
+        pairs.push(move p)
+    }
+    let fname = f.name.text
+    let init_case = ""
+    for s in f.states {
+        if !s.is_route { init_case = ".${swift_ident(s.name.text)}"; break }
+    }
+    let params = Vec.new<str>()
+    let fwd = Vec.new<str>()
+    for p in f.params {
+        let pn = swift_ident(p.name.text)
+        if p.is_binding {
+            params.push("$pn: Binding<${p.ty}>")
+            fwd.push("$pn: $pn")
+        } else {
+            let esc = if p.is_effect { "@escaping " } else { "" }
+            params.push("$pn: ${esc}${p.ty}")
+            fwd.push("$pn: $pn")
+        }
+    }
+    let ri = 0u64
+    while ri < f.requests.len() {
+        let req = f.requests[ri]
+        let ok_case = swift_ident(pairs[ri].0)
+        let fail_case = swift_ident(pairs[ri].1)
+        let pty = if req.param_ty.is_empty() { "" } else { req.param_ty }
+        let closure_param = if req.param_ty.is_empty() { "" } else { "arg in " }
+        let call_arg = if req.param_ty.is_empty() { "" } else { "arg" }
+        params.push("run_${req.name.text}: @escaping @MainActor @Sendable ($pty) async throws -> Void")
+        fwd.push("run_${req.name.text}: { ${closure_param}do { try await run_${req.name.text}($call_arg); return .$ok_case } catch { return .$fail_case } }")
+        ri += 1
+    }
+    params.push("initialPhase: ${fname}Machine.Phase = $init_case")
+    fwd.push("initialPhase: initialPhase")
+    if has_routes {
+        params.push("initialPath: [Route] = []")
+        fwd.push("initialPath: initialPath")
+    }
+    if with_modals {
+        if has_sheets {
+            params.push("initialSheet: ActiveSheet? = nil")
+            fwd.push("initialSheet: initialSheet")
+        }
+        for al in f.alerts {
+            if al.param_ty.is_empty() { params.push("initialAlert_${al.name.text}: Bool = false") }
+            else { params.push("initialAlert_${al.name.text}: ${al.param_ty}? = nil") }
+            fwd.push("initialAlert_${al.name.text}: initialAlert_${al.name.text}")
+        }
+    }
+    out.push("    public init(${std.text.join(params, ", ")}) {\n")
+    out.push("        self.init(${std.text.join(fwd, ", ")})\n")
+    out.push("    }\n")
+}
+
+priv fn emit_single_flow_init(
+    f: FlowDecl,
+    params: Vec<str>,
+    has_routes: bool,
+    with_modals: bool,
+    has_sheets: bool,
+    mut out: str,
+) {
+    let fname = f.name.text
+    out.push("    public init(${std.text.join(params, ", ")}) {\n")
+    for p in f.params {
+        let pn = swift_ident(p.name.text)
+        if p.is_binding { out.push("        self._$pn = $pn\n") } else { out.push("        self.$pn = $pn\n") }
+    }
+    for req in f.requests { out.push("        self.run_${req.name.text} = run_${req.name.text}\n") }
+    out.push("        self._machine = State(initialValue: ${fname}Machine(phase: initialPhase))\n")
+    if has_routes { out.push("        self._path = State(initialValue: initialPath)\n") }
+    for lv in f.locals { out.push("        self._${swift_ident(lv.name.text)} = State(initialValue: ${lv.init_expr})\n") }
+    if with_modals {
+        if has_sheets { out.push("        self.stebeInitialSheet = initialSheet\n") }
+        for al in f.alerts { out.push("        self.stebeInitialAlert_${al.name.text} = initialAlert_${al.name.text}\n") }
+    }
+    out.push("    }\n")
+}
+
+pub fn emit_flow_export_on_appear(f: FlowDecl, has_sheets: bool, mut out: str) {
+    if !has_sheets && f.alerts.is_empty() { return }
+    let conds = Vec.new<str>()
+    if has_sheets { conds.push("(stebeInitialSheet != nil)") }
+    for al in f.alerts {
+        if al.param_ty.is_empty() { conds.push("stebeInitialAlert_${al.name.text}") }
+        else { conds.push("(stebeInitialAlert_${al.name.text} != nil)") }
+    }
+    out.push("\n        #if STEBE_EXPORT_HOST\n")
+    out.push("        .onAppear {\n")
+    out.push("            guard !stebeDidApplyInitialModal else { return }\n")
+    out.push("            stebeDidApplyInitialModal = true\n")
+    out.push("            let hasInitialModal = ${std.text.join(conds, " || ")}\n")
+    out.push("            if hasInitialModal {\n")
+    out.push("                DispatchQueue.main.async {\n")
+    if has_sheets { out.push("                    if let s = stebeInitialSheet { activeSheet = s }\n") }
+    for al in f.alerts {
+        if al.param_ty.is_empty() {
+            out.push("                    if stebeInitialAlert_${al.name.text} { alert_${al.name.text} = true }\n")
+        } else {
+            out.push("                    if let v = stebeInitialAlert_${al.name.text} { alert_${al.name.text} = v }\n")
+        }
+    }
+    out.push("                }\n")
+    out.push("            }\n")
+    out.push("        }\n")
+    out.push("        #endif")
+}

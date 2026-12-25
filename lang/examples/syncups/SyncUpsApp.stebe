@@ -1,0 +1,98 @@
+module SyncUpsApp;
+import SchemaAndWorld;
+import SyncUpFormSheet;
+import SyncUpsFlow;
+
+app SyncUps {
+    model SyncUpsStore needs { Clock, Persistence };
+
+    root -> SyncUpsMainFlow(store: model, run_reloadSyncUps: model.reloadSyncUps);
+
+    sheet syncUpForm(draft: SyncUp) -> SyncUpFormSheet;
+
+    provide live {
+        Clock.Live;
+        Persistence.File;
+    }
+
+    provide preview {
+        Clock.Fixed("2026-12-25T09:41:00Z");
+        Persistence.InMemory;
+    }
+
+    journey editFromListAndDetail using preview {
+        tap openEditSyncUp;
+        capture editFromListSheet;
+        dismiss;
+        tap openDetail;
+        capture detailScreen;
+        tap openEditSyncUp;
+        capture editFromDetailSheet;
+        dismiss;
+    }
+
+    journey happyPathRecord using preview {
+        tap openDetail;
+        capture detailScreen;
+        tap startMeeting;
+        capture recordScreen;
+        tap requestEndMeeting;
+        capture endMeetingAlert;
+        dismiss;
+    }
+
+    journey loadErrorRecovery using preview {
+        tap reloadSyncUps;
+        reply reloadSyncUps(failed);
+        capture loadErrorScreen;
+        tap loadSampleData;
+        capture listRecovered;
+    }
+
+    journey pastMeetingTranscript using preview {
+        tap openDetail;
+        tap openMeeting;
+        capture transcriptScreen;
+        pop;
+        capture detailAfterTranscript;
+    }
+
+    journey deleteSyncUpAlert using preview {
+        tap openDetail;
+        tap requestDelete;
+        capture deleteConfirmAlert;
+        dismiss;
+    }
+
+    journey speechPermissionAlerts using preview {
+        tap openDetail;
+        emit showSpeechDenied;
+        capture speechDeniedAlert;
+        dismiss;
+        emit showSpeechRestricted;
+        capture speechRestrictedAlert;
+        dismiss;
+    }
+
+    journey speechFailureAlert using preview {
+        tap openDetail;
+        tap startMeeting;
+        emit reportSpeechFailure;
+        capture speechFailureAlert;
+        dismiss;
+    }
+
+    journey newSyncUpSheet using preview {
+        tap openNewSyncUp;
+        capture newSyncUpSheet;
+        dismiss;
+    }
+
+    journey lastSpeakerSaveOnlyAlert using preview {
+        tap openDetail;
+        tap startMeeting;
+        tap finishLastSpeaker;
+        capture endMeetingSaveOnlyAlert;
+        dismiss;
+    }
+}

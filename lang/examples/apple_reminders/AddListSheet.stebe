@@ -1,0 +1,74 @@
+module AddListSheet;
+import DesignSystem;
+import RemindersCopy;
+import SchemaAndWorld;
+
+export sheet AddListSheet(draft: ReminderList, onCreate: effect(ReminderList)) requires {
+    slot heroPreview;
+    slot nameField;
+    slot stylePickers;
+    slot toolbarActions;
+} {
+    local edited: ReminderList = draft;
+
+    NavigationStack {
+        Form {
+            Section {
+                VStack(spacing: space.standard) {
+                    slot heroPreview {
+                        ZStack {
+                            Circle().fill(edited.color.paletteFill);
+                            Icon(edited.icon.symbolName)
+                                .role(heroListIcon)
+                                .foregroundStyle(edited.color.paletteInk);
+                        }
+                        .frame(width: 72, height: 72);
+                    }
+                    slot nameField {
+                        TextField(RemindersCopy.listNamePlaceholder, text: $edited.name)
+                            .multilineTextAlignment(.center)
+                            .padding(space.gutter)
+                            .background(
+                                color.ground,
+                                in: RoundedRectangle(cornerRadius: radius.card, style: .continuous),
+                            );
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, space.tight);
+            }
+            Section {
+                slot stylePickers {
+                    Picker(RemindersCopy.colorLabel, selection: $edited.color) {
+                        ForEach(ReminderListColor.selectableCases) { option in
+                            HStack(spacing: space.tight) {
+                                Circle()
+                                    .fill(option.paletteFill)
+                                    .frame(width: 14, height: 14);
+                                Text(option.paletteLabel);
+                            }
+                            .tag(option);
+                        }
+                    }
+                    Picker(RemindersCopy.iconLabel, selection: $edited.icon) {
+                        ForEach(ReminderListIcon.selectableCases) { option in
+                            Label(option.displayName, icon: option.symbolName).tag(option);
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(RemindersCopy.addList)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            slot toolbarActions {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(RemindersCopy.cancelLabel, action: dismiss);
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(RemindersCopy.doneLabel, action: onCreate(edited), dismiss);
+                }
+            }
+        }
+    }
+}

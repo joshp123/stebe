@@ -1,0 +1,119 @@
+namespace stebe
+
+pub struct ProtoImportDecl {
+    rel_path: Token,
+    span: SourceSpan,
+}
+
+pub struct SampleImportDecl {
+    exported: bool,
+    name: Token,
+    message_name: Token,
+    rel_path: Token,
+}
+
+// Only the Blood parser interprets Stebe declarations. The build driver passes
+// those dependencies to protoc, then supplies a typed index to the checker.
+@derive(std.Json)
+pub struct ContractInputs {
+    schemas: Vec<str>,
+    samples: Vec<SampleInput>,
+}
+
+@derive(std.Json)
+pub struct SampleInput {
+    name: str,
+    message: str,
+    path: str,
+    exported: bool,
+}
+
+pub fn contract_inputs(modules: Vec<StebeModule>) -> str {
+    let inputs = ContractInputs { schemas: Vec.new<str>(), samples: Vec.new<SampleInput>() }
+    for m in modules {
+        for p in m.proto_imports { inputs.schemas.push(p.rel_path.text.clone()) }
+        for s in m.sample_imports {
+            inputs.samples.push(SampleInput {
+                name: s.name.text.clone(), message: s.message_name.text.clone(),
+                path: s.rel_path.text.clone(), exported: s.exported,
+            })
+        }
+    }
+    std.json.encode(inputs)
+}
+
+@derive(std.Json)
+pub struct ProtoMessageDecl {
+    name: str,
+    fields: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct ProtoSchemaFile {
+    rel_path: str,
+    package_name: str,
+    enums: Vec<str>,
+    messages: Vec<ProtoMessageDecl>,
+}
+
+@derive(std.Json)
+pub struct SampleEntitySummary {
+    entity_type: str,
+    entity_ids: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct ParsedSampleFile {
+    name: str,
+    message: str,
+    path: str,
+    summaries: Vec<SampleEntitySummary>,
+}
+
+@derive(std.Json)
+pub struct ContractIndex {
+    schemas: Vec<ProtoSchemaFile>,
+    samples: Vec<ParsedSampleFile>,
+}
+
+pub fn bind_contracts(mut modules: Vec<StebeModule>, path: str) needs { std.sys.Fs } fails { ProblemList, std.sys.IoError, std.Malformed } {
+    let has_contracts = for m in modules {
+        if !m.proto_imports.is_empty() || !m.sample_imports.is_empty() { break true }
+    } else { false }
+    if !has_contracts { return }
+    let errors = Vec.new<Problem>()
+    if path.is_empty() {
+        errors.push(err(span_of("", 1, 1), "E_PROTO", "use stebe build to resolve Protobuf imports"))
+        fail ProblemList { items: move errors }
+    }
+    let data = std.sys.Fs.read_text(path)?
+    let idx = try { std.json.decode<ContractIndex>(data)? } catch {
+        _ => {
+            errors.push(err(span_of(path, 1, 1), "E_PROTO", "invalid compiler contract index"))
+            fail ProblemList { items: move errors }
+        }
+    }
+    let i = 0u64
+    while i < modules.len() {
+        for p in modules[i].proto_imports.clone() {
+            let found = for f in idx.schemas {
+                if p.rel_path.text == f.rel_path {
+                    modules[i].proto_files.push(f.clone())
+                    break true
+                }
+            } else { false }
+            if !found { errors.push(err(p.span, "E_PROTO", "unresolved schema '${p.rel_path.text}'")) }
+        }
+        for s in modules[i].sample_imports.clone() {
+            let found = for f in idx.samples {
+                if s.name.text == f.name && s.message_name.text == f.message && s.rel_path.text == f.path {
+                    modules[i].sample_files.push(f.clone())
+                    break true
+                }
+            } else { false }
+            if !found { errors.push(err(s.name.span, "E_SAMPLE", "unresolved sample '${s.name.text}'")) }
+        }
+        i += 1
+    }
+    if !errors.is_empty() { fail ProblemList { items: move errors } }
+}
