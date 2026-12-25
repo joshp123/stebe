@@ -241,3 +241,7 @@ fi
 MIT. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Questions or feedback: [@jjpcodes](https://x.com/jjpcodes).
+
+---
+
+[For AI agents](https://jjpcodes.com/agents/stebe/)
