@@ -11,12 +11,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"image"
 	"image/color"
 	"image/draw"
 	_ "image/jpeg"
 	"image/png"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,9 +66,9 @@ type ScreenParityResult struct {
 }
 
 type SimulatorReferenceSpec struct {
-	Label           string
-	FragmentPrefix  string
-	SimulatorPng    string
+	Label          string
+	FragmentPrefix string
+	SimulatorPng   string
 }
 
 type VisualParityReport struct {
@@ -163,14 +165,26 @@ func GenerateVisualProofs(ctx context.Context, opts Options) (*VisualParityRepor
 
 	var sumDiff, maxDiff float64
 	validCount := 0
+	succeededCount := 0
+	firstErr := ""
 	for _, r := range results {
-		if r.ErrorMessage == "" && r.ReferencePngPath != "" {
+		if r.ErrorMessage != "" {
+			if firstErr == "" {
+				firstErr = r.ErrorMessage
+			}
+			continue
+		}
+		succeededCount++
+		if r.ReferencePngPath != "" {
 			sumDiff += r.ContentAreaMeanAbsDiffPct
 			if r.ContentAreaMeanAbsDiffPct > maxDiff {
 				maxDiff = r.ContentAreaMeanAbsDiffPct
 			}
 			validCount++
 		}
+	}
+	if succeededCount == 0 {
+		return nil, fmt.Errorf("all %d Chrome visual proof renders failed (first error: %s)", len(results), firstErr)
 	}
 	avgDiff := 0.0
 	if validCount > 0 {
@@ -248,13 +262,13 @@ func renderAndDiffOne(
 	widthPt, heightPt := extractFragmentDimensions(fragStr)
 
 	absRendersDir, _ := filepath.Abs(rendersDir)
-	baseHref := "file://" + filepath.ToSlash(absRendersDir) + "/"
+	baseHref := fileURLForPath(absRendersDir) + "/"
 	bg := "#ffffff"
 	if entry.Appearance == "dark" {
 		bg = "#000000"
 	}
 	doc := fmt.Sprintf(`<!doctype html><html><head><meta charset="utf-8"><base href="%s"><style>html,body{margin:0;padding:0;width:%dpx;height:%dpx;overflow:hidden;background:%s;-webkit-font-smoothing:antialiased;}</style></head><body>%s</body></html>`,
-		baseHref, widthPt, heightPt, bg, fragStr)
+		html.EscapeString(baseHref), widthPt, heightPt, bg, fragStr)
 
 	wrapHtmlPath := filepath.Join(absRendersDir, ".stebe-wrap-"+stem+".html")
 	if err := os.WriteFile(wrapHtmlPath, []byte(doc), 0o644); err != nil {
@@ -270,6 +284,7 @@ func renderAndDiffOne(
 	// Render at 1.5x matching Catalyst's reference.png pixel dimensions (603x1311 for 402x874).
 	// Placing the temporary wrapper inside absRendersDir + --allow-file-access-from-files ensures
 	// CSS mask:url(assets/...) SF Symbols load identically under file:// and http://.
+	// Percent-encode file:// URLs so path characters like '#', '?', '%', or spaces aren't parsed as URL syntax.
 	cmd := exec.CommandContext(
 		ctx,
 		chromePath,
@@ -284,10 +299,18 @@ func renderAndDiffOne(
 		fmt.Sprintf("--window-size=%d,%d", widthPt, heightPt),
 		"--force-device-scale-factor=1.5",
 		"--screenshot="+outPngPath,
-		"file://"+filepath.ToSlash(wrapHtmlPath),
+		fileURLForPath(wrapHtmlPath),
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		res.ErrorMessage = fmt.Sprintf("chrome render failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		return res
+	}
+	if info, err := os.Stat(outPngPath); err != nil || info.Size() == 0 {
+		if err != nil {
+			res.ErrorMessage = fmt.Sprintf("chrome exited without writing png %s: %v", outPngPath, err)
+		} else {
+			res.ErrorMessage = fmt.Sprintf("chrome wrote empty png %s", outPngPath)
+		}
 		return res
 	}
 
@@ -306,6 +329,14 @@ func renderAndDiffOne(
 		res.ContentAreaChangedPixelPct = round2(contentChanged)
 	}
 	return res
+}
+
+func fileURLForPath(absPath string) string {
+	u := url.URL{
+		Scheme: "file",
+		Path:   filepath.ToSlash(absPath),
+	}
+	return u.String()
 }
 
 func extractFragmentDimensions(html string) (int, int) {
@@ -347,9 +378,9 @@ func computePixelDiff(a, b image.Image, skipTopFraction float64) (fullMaePct, co
 	var fullPixels, contentPixels, contentChanged int64
 
 	for y := 0; y < h; y++ {
-		by := bb.Min.Y + (y * bb.Dy()) / h
+		by := bb.Min.Y + (y*bb.Dy())/h
 		for x := 0; x < w; x++ {
-			bx := bb.Min.X + (x * bb.Dx()) / w
+			bx := bb.Min.X + (x*bb.Dx())/w
 			r1, g1, b1, _ := a.At(ab.Min.X+x, ab.Min.Y+y).RGBA()
 			r2, g2, b2, _ := b.At(bx, by).RGBA()
 			dr := math.Abs(float64(r1>>8) - float64(r2>>8))
