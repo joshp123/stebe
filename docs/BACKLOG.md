@@ -22,13 +22,14 @@ When an app later hits a genuine OS capability that SwiftUI cannot express (cust
 - Mandatory storyboard preview representation.
 - Explicit visibility in `app.sig` and `stebe compare` so every escape hatch stays auditable.
 
-## 3. Single Canonical Fast Renderer
+## 3. Native Capture and Browser Representation
 
-Replace Mac Catalyst with one resident, persistent headless iOS Simulator daemon once macOS 27.2.x CoreSimulator memory leaks are resolved:
+Evaluate native PNG, mechanically generated HTML/SVG, and hybrid representations against the same native Simulator captures:
 
-- Keep a single simulator process warm and `dlopen` compiled storyboard dylibs over a local socket for sub-second authentic iOS 27 Liquid Glass frames.
-- Retire the Mac Catalyst storyboard path once the resident simulator daemon is stable so there is only one native renderer.
-- Park any deeper HTML-versus-PNG comparison work until the single native renderer is settled.
+- Compare native controls, materials, typography, clipping, scrolling, animation, accessibility, copy editing, component inspection, output size, build time, and browser performance across real applications.
+- Use the compiler's structured capture data (stable source and component-instance IDs, frames, clipping, scroll extents, safe areas, text runs, fonts, truncation, and structured findings). Preserve native reference images and identify unsupported rendering features explicitly.
+- Decide which browser representation to ship after a head-to-head evaluation on real apps.
+- Evaluate a persistent resident Simulator daemon separately if measured build times justify it.
 
 ## 4. Incremental Content-Addressed Builds
 
